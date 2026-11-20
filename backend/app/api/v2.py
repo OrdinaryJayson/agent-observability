@@ -48,7 +48,7 @@ def capabilities():
         {
             "protocol_version": "2.0",
             "features": {
-                "workflow_editor": False,
+                "workflow_editor": True,
                 "durable_queue": False,
                 "live_graph": False,
                 "experiments": False,
@@ -56,9 +56,9 @@ def capabilities():
                 "aggregates": True,
                 "database_catalog": True,
                 "audit": True,
-                "analytics_series": False,
+                "analytics_series": True,
                 "dataset_loader": False,
-                "comparisons": False,
+                "comparisons": True,
             },
             "limits": {
                 "nodes": 50,

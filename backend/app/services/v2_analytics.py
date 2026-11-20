@@ -99,3 +99,22 @@ def overview(conn, query):
     result["recent_runs"] = [run_view(conn, row["run_id"]) for row in recent]
     result["aggregate_status"] = aggregate_status(conn)
     return result
+
+
+def series(conn, query):
+    condition, parameters = window(query)
+    day = "(r.started_at AT TIME ZONE 'UTC')::date"
+    metrics = (
+        "count(*) AS total_runs, count(*) FILTER (WHERE r.status='SUCCESS') AS success_runs, "
+        "count(*) FILTER (WHERE r.status='FAILED') AS failed_runs"
+        if query.metric == "RUNS"
+        else "coalesce(sum(f.input_tokens),0) AS input_tokens, coalesce(sum(f.output_tokens),0) AS output_tokens"
+    )
+    return rows(
+        conn,
+        f"""SELECT {day} AS date, {metrics}
+        FROM runs r LEFT JOIN run_executions e USING(run_id)
+        JOIN v_run_facts f ON f.run_id=r.run_id
+        WHERE {condition} GROUP BY 1 ORDER BY 1""",
+        **parameters,
+    )

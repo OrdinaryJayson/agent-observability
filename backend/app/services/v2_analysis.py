@@ -62,20 +62,26 @@ def analyze(run_id):
 def compare(run_ids):
     with read_snapshot() as conn:
         values = [run_view(conn, run_id) for run_id in run_ids]
-    if (
-        any(r["mode"] == "LEGACY" for r in values)
-        or len({(r["version_id"], r["mode"]) for r in values}) != 1
-    ):
-        raise AppError(
-            422,
-            "VALIDATION_ERROR",
-            "Comparison requires the same version and clock mode",
-        )
-    if any(r["status"] == "RUNNING" for r in values):
-        raise AppError(409, "CONFLICT", "Comparison requires terminal runs")
-    # ComparisonInput's exact record shape must be frozen by the project lead.
-    raise AppError(
-        409,
-        "FEATURE_NOT_AVAILABLE",
-        "ComparisonInput adapter awaits the shared record contract",
-    )
+        if (
+            any(r["mode"] == "LEGACY" for r in values)
+            or len({(r["version_id"], r["mode"]) for r in values}) != 1
+        ):
+            raise AppError(
+                422,
+                "VALIDATION_ERROR",
+                "Comparison requires the same version and clock mode",
+            )
+        if any(r["status"] == "RUNNING" for r in values):
+            raise AppError(409, "CONFLICT", "Comparison requires terminal runs")
+        records = []
+        for run_id in run_ids:
+            run, definition, projection = inputs(conn, run_id)
+            records.append(
+                {
+                    "run_id": run_id,
+                    "version_id": run["version_id"],
+                    "definition": definition,
+                    "projection": projection,
+                }
+            )
+    return v2_engine.plain(v2_engine.function("compare_runs")(inputs=records))

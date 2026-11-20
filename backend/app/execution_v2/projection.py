@@ -182,7 +182,12 @@ def reduce_journal(*, events: list[dict]) -> dict:
                 or payload["output_tokens"] is not None
             ):
                 raise ValueError("Only LLM spans may carry tokens")
-            span.update(deepcopy(payload), state=payload["status"])
+            span.update(
+                deepcopy(
+                    {key: value for key, value in payload.items() if key != "status"}
+                ),
+                state=payload["status"],
+            )
             if span["node_key"] is not None:
                 nodes[span["node_key"]]["state"] = (
                     "CANCELLED"

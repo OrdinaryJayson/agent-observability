@@ -24,9 +24,7 @@ def semantic_hash(batch):
     return digest(value)
 
 
-def project_terminal(
-    conn, execution, projection, *, complete=True, batch_id=None, batch_hash=None
-):
+def project_terminal(conn, execution, projection, *, complete=True, final_seq=None):
     run_id = execution["run_id"]
     run = one(conn, "SELECT * FROM runs WHERE run_id=:id FOR UPDATE", id=run_id)
     if run["status"] != "RUNNING":
@@ -58,19 +56,19 @@ def project_terminal(
                 "kind": link["link_type"],
             },
         )
-    seq = system_event(
-        conn,
-        run_id,
-        "run.finished",
-        {
-            "status": status,
-            "error_summary": projection.get("error_summary"),
-            "projection_complete": complete,
-        },
-        execution["lease_epoch"],
-        batch_id,
-        batch_hash,
-    )
+    seq = final_seq
+    if seq is None:
+        seq = system_event(
+            conn,
+            run_id,
+            "run.finished",
+            {
+                "status": status,
+                "error_summary": projection.get("error_summary"),
+                "projection_complete": complete,
+            },
+            execution["lease_epoch"],
+        )
     ended = conn.execute(
         text("""UPDATE runs SET status=:status,ended_at=greatest(started_at,clock_timestamp()),error_summary=:error
       WHERE run_id=:id RETURNING ended_at"""),
@@ -208,6 +206,24 @@ def commit(worker_id, batch):
                     "at": event["occurred_at"],
                 },
             )
+        checkpoint["journal_seq"] = last_seq
+        conn.execute(
+            text(
+                "UPDATE run_executions SET last_seq=:seq,checkpoint=CAST(:checkpoint AS jsonb) WHERE run_id=:id"
+            ),
+            {"id": run_id, "seq": last_seq, "checkpoint": encode(checkpoint)},
+        )
+        if terminal:
+            last_seq = system_event(
+                conn,
+                run_id,
+                "run.finished",
+                {**terminal, "projection_complete": True},
+                owned["lease_epoch"],
+                UUID(value["batch_id"]),
+                hashed,
+            )
+            checkpoint["journal_seq"] = last_seq
         projection = v2_engine.reduce_journal(jsonable_encoder(journal(conn, run_id)))
         # A slow pure reducer must not extend a lease by holding this row lock.
         owned["db_now"] = conn.scalar(text("SELECT clock_timestamp()"))
@@ -226,13 +242,6 @@ def commit(worker_id, batch):
             raise AppError(
                 422, "BUDGET_EXCEEDED", "Live projection exceeds the snapshot budget"
             )
-        checkpoint["journal_seq"] = last_seq
-        conn.execute(
-            text(
-                "UPDATE run_executions SET last_seq=:seq,checkpoint=CAST(:checkpoint AS jsonb) WHERE run_id=:id"
-            ),
-            {"id": run_id, "seq": last_seq, "checkpoint": encode(checkpoint)},
-        )
         owned["checkpoint"] = checkpoint
         if terminal:
             closed = projection["closed_result"]
@@ -244,9 +253,7 @@ def commit(worker_id, batch):
                 raise AppError(
                     422, "VALIDATION_ERROR", "Terminal projection does not match batch"
                 )
-            last_seq = project_terminal(
-                conn, owned, closed, batch_id=UUID(value["batch_id"]), batch_hash=hashed
-            )
+            last_seq = project_terminal(conn, owned, closed, final_seq=last_seq)
         return {
             "run_id": str(run_id),
             "batch_id": value["batch_id"],

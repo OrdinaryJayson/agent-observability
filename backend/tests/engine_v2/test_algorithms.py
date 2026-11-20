@@ -12,7 +12,7 @@ from app.analysis_v2.algorithms import (
 )
 from app.execution_v2.templates import load_workflow, workflow_templates
 from app.execution_v2.validation import validate_workflow
-from test_engine import execute
+from .test_engine import execute
 
 
 @pytest.mark.parametrize(

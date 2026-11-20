@@ -7,7 +7,6 @@ from app.api.query import validate_query_names
 from app.api.v2 import envelope
 from app.core.database import get_engine, read_snapshot
 from app.schemas.v2 import Compare, CursorQuery, Empty, WindowQuery, SeriesQuery
-from app.core.errors import AppError
 from app.schemas.v1 import TimeWindow
 from app.schemas.text import DatabaseText
 from app.contracts.v2 import utc
@@ -19,11 +18,8 @@ router = APIRouter(prefix="/api/v2", dependencies=[Depends(validate_query_names)
 
 @router.get("/analytics/series")
 def series(query: Annotated[SeriesQuery, Query()]):
-    raise AppError(
-        409,
-        "FEATURE_NOT_AVAILABLE",
-        "Series row fields await the shared response contract",
-    )
+    with read_snapshot() as conn:
+        return envelope(v2_analytics.series(conn, query))
 
 
 class AgentQuery(CursorQuery, WindowQuery):
