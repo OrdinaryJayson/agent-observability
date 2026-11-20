@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.errors import AppError
-from app.services import v2_journal, v2_runs
+from app.services import v2_engine, v2_journal, v2_runs
 from app.worker.recovery import recover_one
 
 
@@ -44,7 +44,11 @@ def test_expired_queue_fails_without_projection(prepared, db):
         assert conn.scalar(text("SELECT count(*) FROM run_summaries")) == 1
 
 
-def test_recovery_budget_and_missing_projection_are_explicit(prepared, db):
+def test_recovery_budget_and_missing_projection_are_explicit(prepared, db, monkeypatch):
+    def unavailable(*args):
+        raise AppError(409, "FEATURE_NOT_AVAILABLE", "Sealing is unavailable")
+
+    monkeypatch.setattr(v2_engine, "seal_interrupted", unavailable)
     prepared["start"]()
     v2_runs.claim("original")
     for count in range(3):

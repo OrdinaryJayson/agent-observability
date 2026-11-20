@@ -9,9 +9,12 @@ from sqlalchemy import text
 
 def launch(*args):
     script = Path(__file__).with_name("worker_probe.py")
+    root = script.resolve().parents[2]
+    pythonpath = os.pathsep.join(filter(None, (str(root), os.getenv("PYTHONPATH"))))
     return subprocess.Popen(
         [sys.executable, str(script), *args],
-        env={**os.environ, "PYTHONUTF8": "1"},
+        cwd=root,
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONPATH": pythonpath},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
