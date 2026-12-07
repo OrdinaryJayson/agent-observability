@@ -1,119 +1,55 @@
-# AI Agent 执行轨迹管理与可观测性分析系统
+# Agent 执行轨迹观测与回归诊断
 
-基于 PostgreSQL 的 AI Agent 执行轨迹管理与可观测性分析系统。当前为 **v1 课程项目**，支持 Agent 与任务管理、模拟执行、Trace/Span 可视化、日志检索、性能统计及数据库索引实验。
+这是暨南大学研究生数据库课程项目。系统记录 AI Agent 工作流的执行过程，沿依赖图定位失败与重试，并用同一批输入找出新版本变慢的节点。工作流、执行事件、诊断指标和实验结果保存在 PostgreSQL。
 
-## 当前功能
+[部署和启动](docs/26-deployment.md) · [课堂汇报与答辩材料](reports/README.md) · [项目导览](docs/19-project-guide.md) · [回归诊断与实验方法](docs/23-agent-regression.md)
 
-- Agent 创建、编辑、启停和查询；Task 创建、详情及多次运行；Run 分页和筛选。
-- 模拟研究场景：Agent 绑定、固定 seed、失败与一次恢复重试；无模型密钥也可使用。
-- Trace 树、时间线、Span 与事件详情；跨 Trace 日志筛选与跳转。
-- 运行总览、P50/P95、Token、趋势、Agent/工具/异常分析。
-- 两项隔离索引实验，展示真实前后执行计划、耗时和历史记录。
-- PostgreSQL 迁移、单事务持久化、失败恢复、自动化测试及数据生成工具。
+## 运行项目
 
-本版运行于本地单后端实例。真实模型 Adapter、外部采集、任务取消、持久化队列和权限管理为后续扩展，当前不提供。
+使用 Python 3.11、Node.js 22 和 PostgreSQL 16。Docker Compose 启动数据库，API、执行 Worker 与 Vue 工作台分别运行。详细命令、两个平台的环境配置、初次导入和故障排查见 [部署和启动指南](docs/26-deployment.md)。
 
-## 技术栈与环境
+服务启动后，从 [回归诊断](http://127.0.0.1:5173/#/regression) 进入。导入仓库附带的离线采集记录，可以恢复答辩中的 **24 对 Qwen 实测**和 **Q24 超时案例**。空库可直接提交受控对照批次，由本地 Worker 执行。两种方式都无需连接实验室模型服务。
 
-Python 3.11、FastAPI 0.115、SQLAlchemy 2、Pydantic 2、PostgreSQL 16、Node.js 22、Vue 3、TypeScript 5。需要 Docker Compose V2，也可使用等价的本地 PostgreSQL 16。依赖版本记录在后端 lock 文件和前端 package-lock.json。
+![回归诊断工作台](reports/dataset-loader/regression-default.png)
 
-## 启动
+## 项目实现
 
-以下 PowerShell 命令从仓库根目录执行。先安装 Python 3.11、Node.js 22，并启动 Docker Desktop。Linux/macOS 将 Windows 的 .venv/Scripts/python.exe 路径换成 .venv/bin/python。
+| 模块 | 可以查看或执行的操作 | 主要代码 |
+| --- | --- | --- |
+| 工作流与运行 | 发布不可变版本，绑定 Agent，排队、取消和重跑 | [工作流服务](backend/app/services/v2_workflows.py) · [运行与租约](backend/app/services/v2_runs.py) · [执行 Worker](backend/app/worker/__main__.py) |
+| 轨迹分析 | 查看和拖动依赖图节点，切换时间线，定位错误事件，重放 Journal，检索和对比运行 | [轨迹工作台](frontend/src/v2/TraceV2Page.vue) · [Journal 写入与投影](backend/app/services/v2_journal.py) · [搜索接口](backend/app/api/v2_search.py) |
+| 版本回归 | 以相同输入配对运行，比较 P95、节点耗时和汇合等待，跳回原始 Span | [诊断页](frontend/src/regression/RegressionPage.vue) · [回归服务](backend/app/services/regression.py) · [指标 SQL](backend/app/services/regression_facts.py) |
+| 数据库实验 | 加载 10 万或 100 万 Span，核对数据集，查看原始执行计划和索引对照 | [数据集加载器](backend/app/lab/loader.py) · [实验工作台](frontend/src/v2/ExperimentsPage.vue) · [实验脚本](scripts/regression/) |
+| 版本变更与影响 | 查询引用某个业务规则版本的用例，并定向重跑受影响的用例 | [扩展案例与验收](docs/22-v3-delivery.md) |
 
-1. 复制模板，编辑根目录 `.env`，为 `POSTGRES_PASSWORD` 设置本地密码。`DATABASE_URL` 留空时，后端根据 POSTGRES_* 自动生成连接地址，支持特殊字符密码。端口被占用可修改 POSTGRES_PORT，默认 5432。已有配置不要再次覆盖。
+## 数据库设计与验证
 
-```powershell
-Copy-Item .env.example .env
-docker compose up -d db
-docker compose ps
+```mermaid
+flowchart LR
+    A[发布的工作流版本] --> B[Run 与执行队列]
+    B --> C[追加 Journal]
+    C --> D[Span、事件和依赖边]
+    C --> E[运行摘要与节点指标]
+    F[批次与输入配对] --> B
+    F --> G[回归诊断]
+    E --> G
+    G --> D
 ```
 
-2. 数据库健康后安装后端依赖、迁移并启动。保持该终端运行。没有 py 命令时使用对应的 Python 3.11 可执行文件创建 venv。
+- **关联与约束。** 用主外键把工作流版本、Run、Span 和依赖边串起来。`regression_pairs` 固定相同输入的两次运行。身份、状态和查询维度用关系列，工作流定义和扩展属性用 JSONB。[v2 数据库设计](docs/14-v2-database-design.md) · [回归迁移](database/migrations/009_regression.sql)
+- **写入与读取的一致性。** Worker 的终态事务原子写入 Journal、轨迹、摘要和节点指标。一次诊断在 `REPEATABLE READ` 中读取配对列表、统计与节点指标。受控交错实验复现了不同隔离级别下的读结果。[实验说明](docs/23-agent-regression.md#回归诊断的读一致性实验) · [原始记录](reports/regression/read-snapshot.json)
+- **为回归查询预聚合。** `regression_node_facts` 保存每个 Run 的每个节点一行指标，保留代表 Span 和 Journal 水位。约 10 万条 Span 的隔离实验中，查询 P50 从 2,436.01 ms 降至 352.48 ms，校验结果一致。每个 Run 的额外处理 P50 为 3.03 ms，指标表及索引约 15.15 MiB。写入计时范围为聚合及写入操作，不含 WAL 与提交。[测量口径](docs/23-agent-regression.md#postgresql-对照实验) · [原始样本](reports/regression/benchmark.json) · [SQL 改写与执行计划](reports/regression/query-plan.json)
 
-```powershell
-cd backend
-py -3.11 -m venv .venv
-.venv/Scripts/python.exe -m pip install -r requirements-dev.lock
-.venv/Scripts/python.exe -m app.migrate
-.venv/Scripts/python.exe -m app
-```
+## 仓库目录
 
-3. 新开终端，从仓库根目录启动前端：
+| 路径 | 内容 |
+| --- | --- |
+| [`frontend/`](frontend/) | Vue 3、TypeScript、Vite，页面组件及浏览器测试 |
+| [`backend/`](backend/) | FastAPI、SQLAlchemy、Worker、轨迹服务及后端测试 |
+| [`database/`](database/) | PostgreSQL 迁移、约束及角色权限 |
+| [`contracts/v2/`](contracts/v2/) | API 和执行协议的共享样例 |
+| [`scripts/`](scripts/) | 采集导入、模拟数据、测试和实验复现 |
+| [`docs/`](docs/) | 数据模型、接口契约、开发协作与历次交接 |
+| [`reports/`](reports/) | 最终 PPT、答辩手册、采集数据、实验原始文件和截图 |
 
-```powershell
-cd frontend
-Copy-Item .env.example .env.local
-npm ci
-npm run dev
-```
-
-打开 [页面](http://127.0.0.1:5173)、[API 文档](http://127.0.0.1:8000/docs) 或 [健康检查](http://127.0.0.1:8000/health)。可在 Agent 管理中创建并启用 Agent，在任务管理中创建 Task、绑定 Agent 并执行，在运行历史或日志中查看 Trace；总览、性能和数据库实验从导航进入。
-
-数据库实验默认关闭；本地演示需在根目录 `.env` 设置 `BENCHMARK_ENABLED=true` 并重启后端。实验使用临时表及索引，结果保存在本地 `backend/var/benchmarks.json`，实际耗时取三次测量中位数。不要把它当作生产数据库性能结论。大规模数据可运行 `backend/.venv/Scripts/python.exe scripts/generate_data.py --help`，先确认 API 连接的是专用测试库。
-
-后端从仓库根目录读取 .env，进程变量优先；`python -m app` 使用 API_HOST/API_PORT。前端从 frontend/.env.local 读取 VITE_API_BASE_URL。改变前端端口需同步 CORS_ORIGINS。真实密钥、.env、.env.local 均不提交。
-
-## 测试
-
-从仓库根目录创建独立测试库（仅首次），然后执行：
-
-```powershell
-docker compose exec -T db createdb -U agent_user agent_observability_test
-backend/.venv/Scripts/python.exe scripts/test_backend.py
-backend/.venv/Scripts/ruff.exe check backend scripts
-cd frontend
-npm test
-npm run build
-```
-
-测试脚本使用开发库名加 `_test` 的独立数据库，也可通过 TEST_DATABASE_URL 指定；会清空其中五张业务表。修改用户名或库名后须同步调整 createdb 命令。直接运行 pytest 且未设测试库时，数据库测试会明确跳过；完整验收应使用测试脚本。
-
-后端启动后，可在 frontend/ 下运行浏览器测试；Playwright 启动或复用前端：
-
-```powershell
-npx playwright install chromium
-npm run test:e2e
-npm run test:e2e:mock
-```
-
-Windows 已安装 Edge 时可跳过下载，设置 `$env:PLAYWRIGHT_CHANNEL='msedge'` 后执行 npm run test:e2e。原型浏览器测试会向其后端数据库写入少量测试任务；后端测试使用独立测试库。完整真实服务联调需使用专用数据库，启动 8101 测试后端并启用实验后执行 `npm run test:e2e:real`，详见[集成验证记录](docs/12-v1-integration-verification.md)。截图位于忽略提交的 frontend/test-results/。
-
-## 目录
-
-```text
-frontend/src/             v1 页面、API 客户端、类型、Trace 树工具
-frontend/tests/           浏览器测试
-backend/app/api/          原型及 v1 业务接口
-backend/app/core/         配置、连接、错误类型
-backend/app/schemas/      HTTP 数据模型
-backend/app/models/       迁移表结构反射
-backend/app/repositories/ 数据访问
-backend/app/services/     调度、校验、完成事务
-backend/app/recorder/     内存采集与 B/C 交接类型
-backend/app/simulator/    模拟研究场景
-backend/app/adapters/     真实模型扩展位置，当前未实现
-backend/tests/            单元、数据库与 API 测试
-database/migrations/     SQL 迁移
-database/benchmarks/     数据库实验相关资料
-scripts/                 测试入口
-docs/                    设计、契约、交接与验证记录
-```
-
-## 设计文档与协作
-
-v2 已形成面向研究生课程汇报的设计与三人任务书，**尚未实现**。入口为[总体设计](docs/13-v2-overall-design.md)、[数据库设计](docs/14-v2-database-design.md)、[接口与执行协议](docs/15-v2-contracts.md)、[实验协议](docs/16-v2-experiments.md)、[三名成员任务与 Prompt](docs/17-v2-member-prompts.md)、[里程碑与验收](docs/18-v2-acceptance.md)；可复建和校验的公共样例在 [contracts/v2](contracts/v2/README.md)。当前启动及已实现功能仍按上文 v1 说明。
-
-v1 的分工采用 [独立开发安排](docs/11-independent-development.md)：公共类型已提供，A/B/C 无需等待其他成员先交代码，跨模块真实验收由负责人统一完成。v2 分工以新增的 17 号任务书为准。
-
-正式 v1 的范围和验收以 [范围与集成契约](docs/08-v1-release-contract.md) 为准；[集成验证记录](docs/12-v1-integration-verification.md) 说明已完成检查及限制。[三名成员开发 Prompt](docs/09-v1-member-prompts.md) 和 [审查记录](docs/10-v1-readiness-audit.md) 保留为协作历史。
-
-- [总体设计](docs/01-overall-design.md)
-- [数据库与 API](docs/02-database-api-spec.md)
-- [工程规范](docs/03-development-guide.md)
-- [团队分工](docs/04-team-tasks.md)
-- [开发与联调契约：公共边界的实施依据](docs/05-integration-contract.md)
-- [原型交接：功能、扩展入口、待办和注意事项](docs/06-prototype-handoff.md)
-- [原型验证记录](docs/07-prototype-verification.md)
-
-负责人负责架构、契约和验收；A 负责前端，B 负责后端与数据库，C 负责 Recorder、模拟器和系统测试。先读 [AGENTS.md](AGENTS.md) 和设计文档，在功能分支开发，经审查后合并。基于现有入口扩展，公共字段和契约变更须同步调用方与测试。当前仅支持单后端实例；进程中断会丢失尚未落库的 Trace，重启后遗留 Run 标为 FAILED。
+从 [部署和启动指南](docs/26-deployment.md#测试) 运行后端测试、前端 TypeScript 检查及生产构建。项目按本地课程环境交付。旧版设计文档和成员阶段验收保留在 `docs/`，最终回归机制以第 23 号文档、迁移与代码为准。

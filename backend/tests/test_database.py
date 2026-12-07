@@ -40,8 +40,13 @@ def test_migrations_repeat_without_changing_schema(db):
     from app.migrate import migrate
 
     migrate()
+    query = text("SELECT * FROM schema_migrations ORDER BY filename")
     with db.connect() as conn:
-        assert conn.scalar(text("SELECT count(*) FROM schema_migrations")) == 1
+        applied = conn.execute(query).all()
+    assert applied
+    migrate()
+    with db.connect() as conn:
+        assert conn.execute(query).all() == applied
 
 
 def test_rollback_on_database_constraint_failure(db):

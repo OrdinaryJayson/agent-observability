@@ -44,7 +44,7 @@ def integer(low=0, high=None):
 
 
 def write(name, value):
-    (ROOT / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (ROOT / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def node(key, kind, role=None, **config):

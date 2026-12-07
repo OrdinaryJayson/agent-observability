@@ -1,0 +1,51 @@
+.desktop-console .workspace-content > section.trace-summary.card:not(.subpanel) { padding: 14px 22px; }
+.trace-identity { display: flex; align-items: start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.trace-identity h1 { margin: 1px 0 4px; }
+.trace-identity code, .trace-watermark { color: var(--muted); font-size: 12px; }
+.trace-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 14px 0 8px; border-block: 1px solid var(--line); }
+.trace-metrics > div { border-inline-start: 1px solid var(--line); padding: 8px 14px; }
+.trace-metrics > div:first-child { border: 0; padding-inline-start: 0; }
+.trace-metrics :is(dt, dd) { padding: 0; border: 0; }
+.trace-metrics dd { font-size: clamp(15px, 1.8vw, 22px); font-weight: 700; font-variant-numeric: tabular-nums; }
+.trace-watermark { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.trace-source { margin-top: 10px; }
+.trace-anomaly { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 6px 10px; margin: 10px 0 0; border-inline-start: 3px solid var(--danger); background: var(--danger-soft); color: var(--ink); overflow-wrap: anywhere; }
+.trace-anomaly .link-button { color: var(--danger); }
+.trace-warning { border-inline-start-color: var(--warning); background: var(--warning-soft); }
+.trace-warning .link-button { color: var(--warning); }
+.desktop-console .workspace-content > section.trace-workbench.card:not(.subpanel) { padding: 0; }
+.trace-workbench .v2-tabs { margin: 0; gap: 2px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.trace-workbench .v2-tabs button { background: transparent; border-color: transparent; color: var(--muted); }
+.trace-workbench .v2-tabs button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.trace-workbench .v2-tabs button:hover:not(:disabled) { background: var(--panel); }
+.trace-body { display: grid; grid-template-columns: minmax(0,1fr); }
+.trace-body.with-inspector { grid-template-columns: minmax(0,1fr) minmax(285px, 29%); }
+.trace-visual { padding: 2px 16px 16px; min-width: 0; }
+.trace-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 12px; }
+.trace-legend i { display: inline-block; width: 12px; height: 3px; margin-inline-end: 5px; background: var(--edge); vertical-align: middle; }
+.trace-legend .is-critical { background: var(--warning); }
+.trace-legend .is-error { background: var(--danger); }
+.trace-workbench .graph-viewport { min-height: 226px; }
+.desktop-console .trace-inspector { position: static; inset: auto; align-self: start; z-index: auto; width: auto; height: auto; max-height: 58vh; padding: 14px; box-shadow: none; border-inline-start: 1px solid var(--line); }
+.trace-inspector .section-heading { margin-bottom: 10px; gap: 6px; }
+.trace-inspector dl { grid-template-columns: minmax(65px, auto) minmax(0,1fr); gap: 0 12px; }
+.trace-span-kind { margin-bottom: 8px; }
+.trace-events { margin: 0 0 12px; padding: 0; list-style: none; }
+.trace-events li { padding: 7px 6px; border-block-end: 1px solid var(--line); }
+.trace-events li p { margin: 3px 0 0; overflow-wrap: anywhere; }
+.graph-node-state { display: flex; align-items: center; gap: 6px; }
+.desktop-console .graph-node.graph-retried { border-color: var(--danger); }
+.desktop-console .graph-node[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--accent); }
+.graph-attempt-warning { color: var(--danger); font-size: 11px; }
+.trace-workbench .waterfall-row { grid-template-columns: minmax(180px, 29%) minmax(0,1fr) 94px; }
+.trace-workbench .waterfall-row:focus-visible { outline-offset: -3px; }
+.trace-workbench button.waterfall-row { content-visibility: auto; contain-intrinsic-block-size: auto 42px; }
+.waterfall-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.waterfall-group strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.waterfall-duration { text-align: end; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .trace-body.with-inspector { grid-template-columns: minmax(0,1fr); }
+  .desktop-console .trace-inspector { border-inline-start: 0; border-block-start: 1px solid var(--line); max-height: none; }
+  .trace-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trace-metrics > div:nth-child(3) { padding-inline-start: 0; border-inline-start: 0; }
+}

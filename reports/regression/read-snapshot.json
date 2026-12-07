@@ -1,0 +1,100 @@
+{
+  "postgresql": "16.14 (Debian 16.14-1.pgdg13+1)",
+  "seed": 42,
+  "read_path": "app.services.regression.inspect",
+  "write_path": "app.worker.__main__.execute",
+  "interleaving": [
+    "Reader selects pair states",
+    "Worker commits the candidate; another connection confirms the terminal Journal, summary and facts",
+    "Reader selects aggregates and, if complete, diagnosis nodes",
+    "New reader refreshes the batch"
+  ],
+  "trials": [
+    {
+      "isolation": "READ COMMITTED",
+      "batch_id": "a10b1fc7-4f85-486c-8668-cd07997011ad",
+      "baseline_run_id": "d5c699ad-ce1b-4ae9-9379-8c487cc0a59b",
+      "candidate_run_id": "17cbab2a-addd-4836-bb81-270fb788f2ef",
+      "during_read": {
+        "candidate_status": "RUNNING",
+        "completed_pairs": 1,
+        "total_pairs": 1,
+        "successful_pairs": 1,
+        "node_keys": [
+          "merge",
+          "search_a",
+          "search_b"
+        ]
+      },
+      "after_refresh": {
+        "candidate_status": "SUCCESS",
+        "completed_pairs": 1,
+        "total_pairs": 1,
+        "successful_pairs": 1,
+        "node_keys": [
+          "merge",
+          "search_a",
+          "search_b"
+        ]
+      },
+      "committed": {
+        "final_status": "SUCCESS",
+        "last_seq": 31,
+        "summary_seq": 31,
+        "terminal_seq": 31,
+        "journal_event": "run.finished",
+        "fact_seqs": [
+          31
+        ],
+        "fact_keys": [
+          "end",
+          "merge",
+          "search_a",
+          "search_b",
+          "start"
+        ]
+      }
+    },
+    {
+      "isolation": "REPEATABLE READ",
+      "batch_id": "763909df-4b34-415e-849f-4532e8b9fe2d",
+      "baseline_run_id": "556f5f5d-ca84-43be-a5b5-536459c62c26",
+      "candidate_run_id": "ad07eba6-fb86-4ee3-a499-c085c7f73014",
+      "during_read": {
+        "candidate_status": "RUNNING",
+        "completed_pairs": 0,
+        "total_pairs": 1,
+        "successful_pairs": 0,
+        "node_keys": []
+      },
+      "after_refresh": {
+        "candidate_status": "SUCCESS",
+        "completed_pairs": 1,
+        "total_pairs": 1,
+        "successful_pairs": 1,
+        "node_keys": [
+          "merge",
+          "search_a",
+          "search_b"
+        ]
+      },
+      "committed": {
+        "final_status": "SUCCESS",
+        "last_seq": 31,
+        "summary_seq": 31,
+        "terminal_seq": 31,
+        "journal_event": "run.finished",
+        "fact_seqs": [
+          31
+        ],
+        "fact_keys": [
+          "end",
+          "merge",
+          "search_a",
+          "search_b",
+          "start"
+        ]
+      }
+    }
+  ]
+}

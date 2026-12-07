@@ -1,0 +1,29 @@
+.impact-page { max-width: 1220px; }
+.impact-title { margin-bottom: 22px; padding: 26px 30px; background: #18334b; color: #fff; border-radius: 12px; }
+.impact-title h1 { margin: 5px 0 8px; color: #fff; font-size: clamp(1.65rem, 4vw, 2.35rem); }
+.impact-title p { margin: 0; color: #d5e6f0; }
+.impact-kicker { display: block; color: #46586b; letter-spacing: .06em; font-size: .76rem; font-weight: 700; }
+.impact-title .impact-kicker { color: #a3e1d7; }
+.impact-versions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+.impact-version { padding: 16px 20px; border: 1px solid #d5e2e9; border-top: 3px solid #22776c; background: white; border-radius: 8px; }
+.impact-version-wrong { border-top-color: #b44d35; background: #fffbf8; }
+.impact-version h2 { margin: 6px 0; font-size: 1.2rem; }
+.impact-version p, .impact-investigation p { margin: 4px 0; }
+.impact-muted { color: #4d5f70; font-size: .875rem; }
+.impact-result { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 12px; padding: 12px 18px; border: 1px solid #afd7ce; border-radius: 8px; background: #f1faf8; }
+.impact-count { font-size: 1.75rem; color: #1e5d54; }
+.impact-ids { word-break: break-word; font-weight: 600; }
+.impact-totals { display: flex; gap: 16px; flex-wrap: wrap; color: #304a62; margin: 12px 0; font-weight: 650; }
+.impact-table table { min-width: 680px; }
+.impact-table tbody th { text-align: left; white-space: nowrap; }
+.impact-table small { display: block; color: #526479; margin: 3px 0; }
+.impact-table .impact-flagged > * { background: #fff9f4; }
+.impact-cell { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.impact-pass { color: #1a7258; font-weight: 650; }
+.impact-fail, .impact-table .impact-fail { color: #a13b27; font-weight: 650; }
+.impact-status { color: #3e596e; }
+@media (max-width: 760px) {
+  .impact-title { padding: 20px; }
+  .impact-versions { grid-template-columns: 1fr; }
+  .impact-investigation .section-heading { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+}
