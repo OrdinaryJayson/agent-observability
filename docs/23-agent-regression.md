@@ -75,7 +75,7 @@ $env:REGRESSION_SNAPSHOT_EVIDENCE = Join-Path $PWD 'backend/var/read-snapshot-lo
 backend/.venv/Scripts/python.exe scripts/test_backend.py -s tests/backend_v2/test_regression_snapshot.py
 ```
 
-[本次原始结果](../reports/regression/read-snapshot.json)含批次和运行 ID、两种隔离级别的响应，以及终态核对；复跑会生成新 ID。答辩时可在第 8 页先指出对照组的 `RUNNING` 和 `1 / 1` 同时出现，再解释「写端一起提交，读端一次请求固定一个快照」。本次复现脚本由 Codex 编写并执行。若小组自行复跑，可保留自己的 JSON，并按实际验收工作陈述贡献。
+[本次原始结果](../reports/regression/read-snapshot.json)含批次和运行 ID、两种隔离级别的响应，以及终态核对；复跑会生成新 ID。答辩时可在第 7 页先指出对照组的 `RUNNING` 和 `1 / 1` 同时出现，再解释「写端一起提交，读端一次请求固定一个快照」。本次复现脚本由 Codex 编写并执行。若小组自行复跑，可保留自己的 JSON，并按实际验收工作陈述贡献。
 
 ## PostgreSQL 对照实验
 

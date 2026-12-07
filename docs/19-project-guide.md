@@ -81,4 +81,4 @@ WHERE j.run_id = 'feb39dad-09f0-47f9-8b32-8404114c7667'
 
 汇报时建议从「为什么合并还没开始？」这个问题切入，依次演示拓扑、瀑布和回放，再展示只读 SQL 与一组索引正反例。最后明确模拟边界和剩余验收。这样听众先看懂业务问题，再理解数据库设计为何值得做。
 
-如果要自己启动，从 [README](../README.md#启动) 配置并启动 PostgreSQL、后端和前端；**v2 还需要**在另一个终端进入 `backend`，以与 API 相同的数据库配置运行 `.venv/Scripts/python.exe -m app.worker --worker-id guide-local`。新库没有审查样例，可先创建 Task 和 Agent，再创建或发布工作流后启动一次运行。进一步阅读：[总体设计](13-v2-overall-design.md)、[数据库模型与事务](14-v2-database-design.md)、[实验协议](16-v2-experiments.md)、[验收矩阵](18-v2-acceptance.md)。设计文档中的验收目标不等同于现有通过记录。
+按 [部署和启动指南](26-deployment.md) 启动 PostgreSQL、API、执行 Worker 和前端。使用新库时，可以[恢复课堂数据](26-deployment.md#3-恢复课堂数据)，也可以创建 Task 和 Agent，发布工作流后启动一次运行。进一步阅读：[总体设计](13-v2-overall-design.md)、[数据库模型与事务](14-v2-database-design.md)、[实验协议](16-v2-experiments.md)、[验收矩阵](18-v2-acceptance.md)。设计文档中的验收目标不等同于现有通过记录。
