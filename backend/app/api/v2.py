@@ -12,6 +12,7 @@ from app.api.query import validate_query_names
 from app.contracts.v2 import RunStart, utc
 from app.core.database import get_engine, read_snapshot
 from app.core.errors import AppError
+from app.lab.database import configured_url
 from app.repositories.v2 import one
 from app.schemas.v2 import (
     CursorQuery,
@@ -24,7 +25,7 @@ from app.schemas.v2 import (
     WorkflowCreate,
     WorkflowPatch,
 )
-from app.services import v2_engine, v2_journal, v2_queries, v2_runs, v2_workflows
+from app.services import model_capture, v2_engine, v2_journal, v2_queries, v2_runs, v2_workflows
 
 router = APIRouter(
     prefix="/api/v2",
@@ -41,9 +42,20 @@ def envelope(value):
     return {"data": value, "message": "success"}
 
 
+@router.get("/model-captures/latest")
+def latest_model_capture():
+    with get_engine().connect() as conn:
+        return envelope(model_capture.receipt(conn))
+
+
 @router.get("/capabilities")
 def capabilities():
     # Enable only independently verified components; C availability is explicit.
+    try:
+        configured_url()
+        lab_enabled = True
+    except (AppError, ValueError):
+        lab_enabled = False
     return envelope(
         {
             "protocol_version": "2.0",
@@ -51,13 +63,13 @@ def capabilities():
                 "workflow_editor": True,
                 "durable_queue": False,
                 "live_graph": False,
-                "experiments": False,
+                "experiments": lab_enabled,
                 "trace_search": True,
                 "aggregates": True,
                 "database_catalog": True,
                 "audit": True,
                 "analytics_series": True,
-                "dataset_loader": False,
+                "dataset_loader": lab_enabled,
                 "comparisons": True,
             },
             "limits": {
@@ -170,8 +182,7 @@ def run(run_id: UUID):
 
 @router.get("/runs")
 def runs(query: Annotated[RunQuery, Query()]):
-    conditions = []
-    parameters = {}
+    conditions, parameters = model_capture.filters(query)
     for key, column in {
         "task_id": "r.task_id",
         "version_id": "e.version_id",

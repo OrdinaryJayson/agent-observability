@@ -8,6 +8,7 @@ import time
 from app.core.database import get_engine
 from app.repositories.v2 import one
 from app.services import v2_engine, v2_runs
+from app.services.v3_impact_runtime import RULE_EVENT, RULE_NODE, bound, evaluate
 from app.worker.recovery import recover_one
 from app.worker.sink import PersistentSink
 
@@ -24,12 +25,19 @@ def context(owned):
         run = one(
             conn, "SELECT trace_id FROM runs WHERE run_id=:id", id=owned["run_id"]
         )
+        rule_bound = bound(conn, owned["run_id"])
     # C owns clock implementations. No simulated timing is implemented by B.
     module = importlib.import_module("app.execution_v2")
     clock_type = getattr(
         module,
         "VirtualClock" if owned["config"]["mode"] == "VIRTUAL" else "RealtimeClock",
     )
+
+    async def observe_node(node_key):
+        if node_key == RULE_NODE:
+            return RULE_EVENT, await asyncio.to_thread(evaluate, owned["run_id"])
+        return None
+
     return {
         "run_id": str(owned["run_id"]),
         "trace_id": run["trace_id"],
@@ -40,6 +48,7 @@ def context(owned):
         "checkpoint": owned["checkpoint"],
         "last_seq": owned["last_seq"],
         "clock": clock_type(),
+        **({"node_observer": observe_node} if rule_bound else {}),
     }
 
 

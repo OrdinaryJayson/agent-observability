@@ -14,6 +14,8 @@ from app.api.v2_analytics import router as v2_analytics_router
 from app.api.v2_database import router as v2_database_router
 from app.api.v2_search import router as v2_search_router
 from app.api.v2_lab import router as v2_lab_router
+from app.api.v3_impact import router as v3_impact_router
+from app.api.regression import router as regression_router
 from app.core.config import cors_origins
 from app.core.database import get_engine
 from app.core.errors import AppError
@@ -107,3 +109,5 @@ app.include_router(v2_analytics_router)
 app.include_router(v2_search_router)
 app.include_router(v2_database_router)
 app.include_router(v2_lab_router)
+app.include_router(v3_impact_router)
+app.include_router(regression_router)

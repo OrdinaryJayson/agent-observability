@@ -46,11 +46,16 @@ class CursorQuery(StrictModel):
     cursor: str | None = Field(default=None, max_length=4096)
 
 
-class WindowQuery(TimeWindow):
+class CaptureQuery(TimeWindow):
+    capture_id: UUID | None = None
+    capture_kind: Literal["MEASURED", "RESAMPLED"] | None = None
+
+
+class WindowQuery(CaptureQuery):
     mode: Literal["REALTIME", "VIRTUAL", "LEGACY"] = "REALTIME"
 
 
-class RunQuery(CursorQuery, TimeWindow):
+class RunQuery(CursorQuery, CaptureQuery):
     mode: Literal["REALTIME", "VIRTUAL", "LEGACY"] | None = None
     task_id: UUID | None = None
     version_id: UUID | None = None
@@ -81,7 +86,7 @@ class Compare(StrictModel):
 
 class SeriesQuery(WindowQuery):
     metric: Literal["RUNS", "TOKENS"] = "RUNS"
-    granularity: Literal["DAY"] = "DAY"
+    granularity: Literal["DAY", "MINUTE"] = "DAY"
 
     @model_validator(mode="after")
     def bounded_window(self):
@@ -91,6 +96,10 @@ class SeriesQuery(WindowQuery):
             or (self.to_time - self.from_time).total_seconds() > 366 * 86400
         ):
             raise ValueError("A window of at most 366 days is required")
+        if self.granularity == "MINUTE" and (
+            self.to_time - self.from_time
+        ).total_seconds() > 2 * 3600:
+            raise ValueError("A minute series supports a window of at most two hours")
         from datetime import timedelta
 
         if (

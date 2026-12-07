@@ -1,0 +1,18 @@
+{
+  "case_count": 12,
+  "baseline_passed": 12,
+  "incorrect_execution_success": 12,
+  "incorrect_passed": 8,
+  "affected_cases": [
+    "S01",
+    "S04",
+    "S07",
+    "S10"
+  ],
+  "affected_count": 4,
+  "unaffected_count": 8,
+  "trace_run_id": "62b65ebc-c447-4b27-ad2e-30d51695a038",
+  "trace_span_id": "78d88da3254c2915",
+  "corrected_total": 4,
+  "corrected_passed": 4
+}

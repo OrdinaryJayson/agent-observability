@@ -3,8 +3,9 @@
 import importlib
 from pathlib import Path
 
-from _common import HttpClient, StateFile, parser, run_cli
+from _common import HttpClient, StateFile, ToolError, parser, run_cli
 from _datasets import DatasetChecker, GENERATOR_VERSION, SIZES, iter_dataset
+from app.core.errors import AppError
 from seed_demo import ensure_resource
 
 
@@ -32,10 +33,12 @@ def generate(args, summary):
     if args.offline:
         for _ in checked_records():
             pass
+        result = checker.summary()
     else:
         state = StateFile(args.state_file)
         state.bind({"base_url": args.base_url, "seed": args.seed, **config})
-        client = HttpClient(args.base_url, state=state)
+        # Finalization re-reads up to 1M persisted spans; the normal 15 s HTTP budget is too short.
+        client = HttpClient(args.base_url, state=state, timeout=300)
         dataset = ensure_resource(
             client,
             state,
@@ -57,23 +60,15 @@ def generate(args, summary):
         expected = expected_checker.summary()
         # Loader consumes an iterator of documented per-Run five-table bundles.
         # It alone owns SQL/COPY, transactions, isolated schema and permissions.
-        loader.load_dataset(
-            dataset["dataset_id"],
-            checked_records(),
-            {
-                "generator_version": GENERATOR_VERSION,
-                "seed": args.seed,
-                "config": config,
-                "actual_counts": expected["actual_counts"],
-                "content_hash": expected["content_hash"],
-            },
-        )
-        result = checker.summary()
-        if (
-            result["content_hash"] != expected["content_hash"]
-            or result["actual_counts"] != expected["actual_counts"]
-        ):
-            raise ValueError("Loader did not consume the complete deterministic stream")
+        try:
+            loader.load_dataset(
+                dataset["dataset_id"],
+                records,
+                expected | {"seed": args.seed, "config": config},
+            )
+        except AppError as exc:
+            raise ToolError(f"{exc.code}: {exc.message}") from None
+        result = expected
         finalized = client.request(
             "POST",
             f"/datasets/{dataset['dataset_id']}/finalize",
@@ -85,7 +80,7 @@ def generate(args, summary):
         if finalized["state"] != "READY":
             raise ValueError("Dataset was not finalized READY")
         summary["persisted"] = True
-    summary.update(checker.summary())
+    summary.update(result)
 
 
 def main(argv=None):

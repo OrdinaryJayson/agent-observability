@@ -1,6 +1,6 @@
 import type { Definition, Edge, WorkflowNode } from './types'
 
-export interface GraphNode { id: string; label: string; caption?: string; status?: string }
+export interface GraphNode { id: string; label: string; caption?: string; status?: string; warning?: boolean }
 export interface GraphEdge { source: string; target: string; label?: string }
 export const nodeWidth = 158
 export const nodeHeight = 58

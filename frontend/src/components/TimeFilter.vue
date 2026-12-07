@@ -27,8 +27,8 @@ function clear() {
 
 <template>
   <form class="filter-row time-filter" @submit.prevent="apply">
-    <label>开始时间 <input v-model="from" type="datetime-local" /></label>
-    <label>结束时间 <input v-model="to" type="datetime-local" /></label>
+    <label>开始时间 <input v-model="from" name="from" autocomplete="off" type="datetime-local" /></label>
+    <label>结束时间 <input v-model="to" name="to" autocomplete="off" type="datetime-local" /></label>
     <div class="actions">
       <button>应用时间窗口</button>
       <button type="button" class="secondary" @click="clear">清空时间</button>

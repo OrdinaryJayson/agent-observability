@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import LoadState from '../components/LoadState.vue'
 import { errorMessage, useRequest } from '../composables/requests'
 import { count, ms, time } from '../utils/format'
@@ -22,6 +22,8 @@ const action = useRequest<unknown>()
 const submission = useSubmission<ExperimentStart>('experiment')
 const trialId = ref('')
 const selected = ref<Sample | null>(null)
+const reference = shallowRef<{ variant: string; sample: Sample }>()
+const trialName = computed(() => trials.items.value.find(row => row.trial_id === trialId.value)?.variant ?? '')
 const plan = ref<'tree' | 'json'>('tree')
 const pollError = ref('')
 const cancelNotice = ref('')
@@ -116,6 +118,11 @@ async function cancel() {
   if (result) { cancelNotice.value = '取消请求已提交，等待实验执行器更新状态。'; void refreshResult() }
 }
 function chooseTrial(id: string) { trialId.value = id; selected.value = null; void samples.reset() }
+async function chooseSample(row: Sample) {
+  selected.value = row
+  await nextTick()
+  document.getElementById('sample-evidence-heading')?.focus()
+}
 async function download(format: 'json' | 'csv') {
   if (busy.value || !props.experimentId) return
   const id = props.experimentId
@@ -135,15 +142,15 @@ onBeforeUnmount(() => { controller?.abort(); clearTimeout(timer) })
 </script>
 
 <template>
-  <header class="page-heading"><h1>数据库实验</h1><p>以登记数据集运行固定实验，查看方案、实际测量和正确性证据。</p></header>
-  <section class="card">
-    <h2>新建实验</h2>
+  <header class="page-heading experiment-title"><div><h1>数据库实验</h1><p>比较查询、索引与事务方案，核对样本和执行计划。</p></div><a class="ops-link" href="#/regression?view=experiment">查看回归查询实测</a></header>
+  <details class="card experiment-config" :open="!experimentId || !!submission.attempt.value">
+    <summary>新建实验</summary>
     <p>查询实验比较中位数、P95 和配对差异的置信区间。事务机制实验以可见性与不变量为主。</p>
     <form @submit.prevent="submit">
       <fieldset :disabled="busy || !!submission.attempt.value">
         <LoadState :loading="datasets.loading.value" :error="datasets.error.value" @retry="datasets.reset()">
           <label for="experiment-dataset">数据集</label>
-            <select id="experiment-dataset" v-model="datasetId" required><option value="">选择 READY 数据集</option>
+            <select id="experiment-dataset" v-model="datasetId" name="dataset" required><option value="">选择 READY 数据集</option>
               <option v-for="item in datasets.items.value.filter(dataset => dataset.state === 'READY')" :key="item.dataset_id" :value="item.dataset_id">
                 {{ item.name }} · {{ item.purpose }} · {{ item.actual_counts.spans ?? '—' }} Span
               </option>
@@ -152,24 +159,24 @@ onBeforeUnmount(() => { controller?.abort(); clearTimeout(timer) })
         </LoadState>
         <CursorNav :back="!!datasets.trail.value.length" :forward="!!datasets.nextCursor.value" :loading="datasets.loading.value" @previous="datasets.previous" @next="datasets.next" />
         <div class="form-grid v2-toolbar">
-          <label>案例 <select v-model="code" aria-label="案例"><option v-for="(label, value) in cases" :key="value" :value="value">{{ label }}</option></select></label>
-          <label v-if="code === 'INDEX_SELECTIVITY'">查询类型 <select v-model="query"><option>TRACE</option><option>ERROR</option></select></label>
-          <label v-if="code === 'INDEX_SELECTIVITY' || code === 'JSONB_GIN'">选择率 <select v-model.number="selectivity"><option v-for="n in [.001,.01,.1,.5]" :key="n" :value="n">{{ n }}</option></select></label>
-          <label v-if="code === 'PAGINATION'">目标位置 <select v-model.number="rank"><option v-for="n in [0,10000,100000]" :key="n" :value="n">{{ n }}</option></select></label>
-          <label v-if="code === 'AGGREGATION'">窗口天数 <select v-model.number="windowDays"><option v-for="n in [1,7,30,90]" :key="n" :value="n">{{ n }}</option></select></label>
-          <label v-if="code === 'MVCC_ISOLATION'">事务交错 <select v-model="schedule"><option>NON_REPEATABLE_READ</option><option>WRITE_SKEW</option></select></label>
-          <label v-if="code === 'QUEUE_CONTENTION'">并发领取者 <select v-model.number="claimers"><option v-for="n in [1,2,4,8]" :key="n" :value="n">{{ n }}</option></select></label>
-          <label>随机种子 <input v-model.number="seed" type="number" min="-2147483648" max="2147483647" required /></label>
-          <label>测量轮数 <select v-model.number="repetitions"><option :value="15">15</option><option :value="30">30</option></select></label>
+          <label>案例 <select v-model="code" name="case" aria-label="案例"><option v-for="(label, value) in cases" :key="value" :value="value">{{ label }}</option></select></label>
+          <label v-if="code === 'INDEX_SELECTIVITY'">查询类型 <select v-model="query" name="query"><option>TRACE</option><option>ERROR</option></select></label>
+          <label v-if="code === 'INDEX_SELECTIVITY' || code === 'JSONB_GIN'">选择率 <select v-model.number="selectivity" name="selectivity"><option v-for="n in [.001,.01,.1,.5]" :key="n" :value="n">{{ n }}</option></select></label>
+          <label v-if="code === 'PAGINATION'">目标位置 <select v-model.number="rank" name="rank"><option v-for="n in [0,10000,100000]" :key="n" :value="n">{{ n }}</option></select></label>
+          <label v-if="code === 'AGGREGATION'">窗口天数 <select v-model.number="windowDays" name="window-days"><option v-for="n in [1,7,30,90]" :key="n" :value="n">{{ n }}</option></select></label>
+          <label v-if="code === 'MVCC_ISOLATION'">事务交错 <select v-model="schedule" name="schedule"><option>NON_REPEATABLE_READ</option><option>WRITE_SKEW</option></select></label>
+          <label v-if="code === 'QUEUE_CONTENTION'">并发领取者 <select v-model.number="claimers" name="claimers"><option v-for="n in [1,2,4,8]" :key="n" :value="n">{{ n }}</option></select></label>
+          <label>随机种子 <input v-model.number="seed" type="number" name="seed" autocomplete="off" min="-2147483648" max="2147483647" required /></label>
+          <label>测量轮数 <select v-model.number="repetitions" name="repetitions"><option :value="15">15</option><option :value="30">30</option></select></label>
         </div>
       </fieldset>
-      <div class="actions"><button :disabled="busy || !submission.attempt.value && !datasetId">{{ submission.attempt.value ? '重试同一次实验' : '提交实验' }}</button>
+      <div class="actions"><button :disabled="busy || !submission.attempt.value && !datasetId">{{ busy ? '提交中…' : submission.attempt.value ? '重试同一次实验' : '提交实验' }}</button>
         <button v-if="submission.attempt.value" class="secondary" type="button" :disabled="busy" @click="submission.clear()">放弃本次提交记录</button>
       </div>
       <p v-if="submission.attempt.value && !busy">上次响应未知。保留原参数和请求键重试。</p>
     </form>
     <p v-if="formError || action.error.value" class="notice error" role="alert">{{ formError || action.error.value }}</p>
-  </section>
+  </details>
 
   <section v-if="experimentId" class="card">
     <LoadState :loading="experiment.loading.value" :error="experiment.error.value" @retry="refreshResult">
@@ -188,16 +195,20 @@ onBeforeUnmount(() => { controller?.abort(); clearTimeout(timer) })
         <p v-if="isMechanism">请根据样本的正确性检查和机制证据评估结果。</p>
         <p v-else>耗时单位为 ms，预热不计入汇总。标记为失败的样本仍可查看。</p>
         <LoadState :loading="trials.loading.value" :error="trials.error.value" :empty="!trials.items.value.length" @retry="trials.reset()">
-          <div v-if="!isMechanism && max > 0" class="v2-trial-chart" aria-label="各方案 P95 与中位数">
-            <div v-for="trial in trials.items.value" :key="trial.trial_id">
-              <span>{{ trial.variant }}</span>
-              <span class="v2-bar" :title="'中位数 ' + ms(trial.summary.median_ms)" :style="{ width: (100 * (trial.summary.median_ms ?? 0) / max) + '%' }"></span>
-              <span class="v2-bar v2-bar-secondary" :title="'P95 ' + ms(trial.summary.p95_ms)" :style="{ width: (100 * (trial.summary.p95_ms ?? 0) / max) + '%' }"></span>
+          <figure v-if="!isMechanism && max > 0" class="db-comparison">
+            <figcaption>实测延迟 <small>从 0 到 {{ ms(max) }}，所有方案使用同一刻度</small></figcaption>
+            <div v-for="trial in trials.items.value" :key="trial.trial_id" class="db-comparison-row">
+              <strong>{{ trial.variant }}</strong>
+              <div class="db-comparison-lanes">
+                <div v-for="[label, value] in ([['P50', trial.summary.median_ms], ['P95', trial.summary.p95_ms]] as const)" :key="label">
+                  <span>{{ label }}</span><span class="db-track" aria-hidden="true"><i v-if="value !== null" :style="{ width: (100 * value / max) + '%' }"></i></span><b>{{ ms(value) }}</b>
+                </div>
+              </div>
             </div>
-          </div>
+          </figure>
           <div class="table-wrap v2-scroll"><table><thead><tr><th>方案</th><th>参数</th><th>样本 / 失败</th><th>中位数 / P95 / IQR</th><th>配对差异与 95% CI</th></tr></thead><tbody>
-            <tr v-for="trial in trials.items.value" :key="trial.trial_id">
-              <th><button class="link-button" @click="chooseTrial(trial.trial_id)">{{ trial.variant }}</button></th><td><JsonDetails label="参数" :value="trial.parameters" /></td>
+            <tr v-for="trial in trials.items.value" :key="trial.trial_id" :class="{ 'v2-selected': trial.trial_id === trialId }">
+              <th scope="row"><button type="button" class="link-button" :aria-pressed="trial.trial_id === trialId" @click="chooseTrial(trial.trial_id)">{{ trial.variant }}</button></th><td><JsonDetails label="参数" :value="trial.parameters" /></td>
               <td>{{ trial.summary.n }} / {{ trial.summary.failed_samples }}</td><td>{{ ms(trial.summary.median_ms) }} / {{ ms(trial.summary.p95_ms) }} / {{ ms(trial.summary.iqr_ms) }}</td>
               <td>{{ ms(trial.summary.paired_difference_ms) }} <small>{{ trial.summary.bootstrap_ci95_ms?.map(ms).join(' 至 ') ?? '—' }}</small></td>
             </tr>
@@ -224,23 +235,29 @@ onBeforeUnmount(() => { controller?.abort(); clearTimeout(timer) })
             </figure>
             <div class="table-wrap v2-scroll"><table><thead><tr><th>轮次</th><th>类型</th><th>执行 / 客户端</th><th>索引空间与插入耗时</th><th>正确性</th></tr></thead><tbody>
               <tr v-for="row in samples.items.value" :key="row.repetition">
-                <td><button class="link-button" @click="selected = row">样本 {{ row.repetition }}</button></td><td>{{ row.is_warmup ? '预热' : '测量' }}</td>
+                <td><button type="button" class="link-button" :aria-pressed="selected === row" @click="chooseSample(row)">样本 {{ row.repetition }}</button></td><td>{{ row.is_warmup ? '预热' : '测量' }}</td>
                 <td>{{ ms(typeof row.metrics.execution_ms === 'number' ? row.metrics.execution_ms : null) }} / {{ ms(typeof row.metrics.client_ms === 'number' ? row.metrics.client_ms : null) }}</td>
                 <td>{{ count(typeof row.metrics.index_bytes === 'number' ? row.metrics.index_bytes : null) }} B / {{ ms(typeof row.metrics.insert_ms === 'number' ? row.metrics.insert_ms : null) }}</td>
-                <td>{{ row.correctness.passed ? '通过' : '失败' }}</td>
+                <td><span :class="['badge', row.correctness.passed ? 'SUCCESS' : 'ERROR']">{{ row.correctness.passed ? '通过' : '失败' }}</span></td>
               </tr>
             </tbody></table></div>
           </LoadState>
           <CursorNav :back="!!samples.trail.value.length" :forward="!!samples.nextCursor.value" :loading="samples.loading.value" @previous="samples.previous" @next="samples.next" />
         </template>
-        <div v-if="selected" class="subpanel">
-          <h3>样本 {{ selected.repetition }} · {{ time(selected.measured_at) }}</h3>
+        <div v-if="reference" class="db-reference"><span role="status">对照样本：{{ reference.variant }} / 第 {{ reference.sample.repetition }} 轮</span><button type="button" class="secondary" @click="reference = undefined">清除对照</button></div>
+        <div v-if="selected" class="subpanel db-evidence">
+          <div class="section-heading"><h3 id="sample-evidence-heading" tabindex="-1">样本 {{ selected.repetition }} · {{ time(selected.measured_at) }}</h3>
+            <button v-if="selected.plan" type="button" class="secondary" @click="reference = { variant: trialName, sample: selected }">设为对照样本</button>
+          </div>
           <JsonDetails label="全部指标与正确性证据" :value="{ metrics: selected.metrics, correctness: selected.correctness }" />
           <div v-if="selected.plan" class="actions v2-toolbar">
             <button class="secondary" :aria-pressed="plan === 'tree'" @click="plan = 'tree'">计划树</button>
             <button class="secondary" :aria-pressed="plan === 'json'" @click="plan = 'json'">计划 JSON</button>
           </div>
-          <PlanTree v-if="selected.plan && plan === 'tree'" :plan="selected.plan" />
+          <div v-if="selected.plan && plan === 'tree'" class="db-plan-grid" :class="{ 'has-reference': reference && reference.sample !== selected }">
+            <div v-if="reference?.sample.plan && reference.sample !== selected"><h4>{{ reference.variant }} / 第 {{ reference.sample.repetition }} 轮</h4><PlanTree :plan="reference.sample.plan" /></div>
+            <div><h4>{{ trialName }} / 第 {{ selected.repetition }} 轮</h4><PlanTree :plan="selected.plan" /></div>
+          </div>
           <pre v-else-if="selected.plan">{{ JSON.stringify(selected.plan, null, 2) }}</pre><p v-else>此样本无执行计划。</p>
         </div>
       </template>
@@ -251,7 +268,7 @@ onBeforeUnmount(() => { controller?.abort(); clearTimeout(timer) })
     <LoadState :loading="list.loading.value" :error="list.error.value" :empty="!list.items.value.length" @retry="list.reset()">
       <div class="table-wrap"><table><thead><tr><th>实验</th><th>状态</th><th>提交时间</th><th>样本数</th></tr></thead><tbody>
         <tr v-for="row in list.items.value" :key="row.experiment_id"><td><a :href="link('experiments', { id: row.experiment_id })">{{ cases[row.case_code] }}</a></td>
-          <td>{{ row.status }}</td><td>{{ time(row.created_at) }}</td><td>{{ row.sample_count }}</td></tr>
+          <td><span :class="['badge', row.status]">{{ row.status }}</span></td><td>{{ time(row.created_at) }}</td><td>{{ row.sample_count }}</td></tr>
       </tbody></table></div>
     </LoadState>
     <CursorNav :back="!!list.trail.value.length" :forward="!!list.nextCursor.value" :loading="list.loading.value" @previous="list.previous" @next="list.next" />

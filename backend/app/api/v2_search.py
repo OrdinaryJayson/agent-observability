@@ -12,8 +12,9 @@ from app.contracts.base import TraceId
 from app.contracts.v2 import safe_json, utc
 from app.core.database import get_engine
 from app.schemas.text import DatabaseText
-from app.schemas.v1 import Severity, TimeWindow
-from app.schemas.v2 import CursorQuery
+from app.schemas.v1 import Severity
+from app.schemas.v2 import CaptureQuery, CursorQuery
+from app.services import model_capture
 from app.services.v2_queries import cursor_page
 
 router = APIRouter(
@@ -21,7 +22,7 @@ router = APIRouter(
 )
 
 
-class SpanQuery(CursorQuery, TimeWindow):
+class SpanQuery(CursorQuery, CaptureQuery):
     task_id: UUID | None = None
     run_id: UUID | None = None
     agent_id: UUID | None = None
@@ -48,7 +49,7 @@ class SpanQuery(CursorQuery, TimeWindow):
         return value
 
 
-class EventQuery(CursorQuery, TimeWindow):
+class EventQuery(CursorQuery, CaptureQuery):
     task_id: UUID | None = None
     run_id: UUID | None = None
     agent_id: UUID | None = None
@@ -59,7 +60,7 @@ class EventQuery(CursorQuery, TimeWindow):
 
 
 def filters(query, mapping, time_column):
-    conditions, parameters = [], {}
+    conditions, parameters = model_capture.filters(query, "x")
     for key, column in mapping.items():
         value = getattr(query, key)
         if value is not None:
@@ -96,7 +97,8 @@ def spans(query: Annotated[SpanQuery, Query()]):
         )
         parameters["q"] = query.q
     sql = (
-        "SELECT s.*,r.task_id,r.trace_id FROM spans s JOIN runs r USING(run_id) WHERE "
+        """SELECT s.*,r.task_id,r.trace_id,r.source_type,x.config->'capture'->>'kind' AS capture_kind
+        FROM spans s JOIN runs r USING(run_id) LEFT JOIN run_executions x USING(run_id) WHERE """
         + (" AND ".join(conditions) or "TRUE")
     )
     with get_engine().connect() as conn:
@@ -128,7 +130,8 @@ def events(query: Annotated[EventQuery, Query()]):
         },
         "e.occurred_at",
     )
-    sql = """SELECT e.*,r.task_id,r.trace_id,s.agent_id FROM span_events e
+    sql = """SELECT e.*,r.task_id,r.trace_id,s.agent_id,r.source_type,x.config->'capture'->>'kind' AS capture_kind
+      FROM span_events e
       JOIN spans s USING(run_id,span_id) JOIN runs r USING(run_id)
       LEFT JOIN run_executions x USING(run_id) WHERE """ + (
         " AND ".join(conditions) or "TRUE"

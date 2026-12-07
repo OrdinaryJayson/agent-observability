@@ -12,6 +12,10 @@ from app.services import v2_engine
 
 def cursor_page(conn, sql, parameters, query, keys, order):
     filters = query.model_dump(mode="json", by_alias=True, exclude={"cursor", "limit"})
+    # Keep unscoped cursor signatures compatible with clients before capture filters.
+    for field in ("capture_id", "capture_kind"):
+        if filters.get(field) is None:
+            filters.pop(field, None)
     signature = digest(filters)
     condition = "TRUE"
     if query.cursor:
@@ -96,11 +100,14 @@ def run_view(conn, run_id):
       coalesce(e.execution_state,CASE WHEN r.status='RUNNING' THEN 'RUNNING' ELSE 'FINISHED' END) AS execution_state,
       e.queued_at,e.execution_started_at,e.execution_ended_at,s.queue_duration_ms,s.execution_duration_ms,
       s.logical_duration_ms,coalesce(e.last_seq,0) AS last_seq,e.cancel_requested_at,coalesce(e.recovery_count,0) AS recovery_count,
-      f.span_count,f.error_count,e.checkpoint AS private_checkpoint,jsonb_array_length(v.definition->'nodes') AS private_node_count
+      f.span_count,f.error_count,e.config->'capture' AS capture,
+      e.checkpoint AS private_checkpoint,jsonb_array_length(v.definition->'nodes') AS private_node_count
       FROM runs r JOIN v_run_facts f ON f.run_id=r.run_id LEFT JOIN run_executions e ON e.run_id=r.run_id LEFT JOIN workflow_versions v ON v.version_id=e.version_id
       LEFT JOIN workflows w ON w.workflow_id=v.workflow_id LEFT JOIN run_summaries s ON s.run_id=r.run_id WHERE r.run_id=:id""",
         id=run_id,
     )
+    if result["capture"] is None:
+        result.pop("capture")
     checkpoint = result.pop("private_checkpoint") or {}
     total = result.pop("private_node_count")
     result["progress"] = 1.0 if result["status"] != "RUNNING" else 0.0

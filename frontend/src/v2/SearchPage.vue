@@ -4,12 +4,15 @@ import LoadState from '../components/LoadState.vue'
 import { errorMessage } from '../composables/requests'
 import { time, utcWindow } from '../utils/format'
 import { v2, type Filters } from './api'
+import { captureFilters, runSourceLabel } from './capture'
+import type { CaptureScope } from './types'
 import CursorNav from './CursorNav.vue'
 import JsonDetails from './JsonDetails.vue'
 import { link, localTime, traceLink, useCursor } from './state'
 
-const props = defineProps<{ search: string }>()
+const props = defineProps<{ search: string; scope?: CaptureScope }>()
 const params = new URLSearchParams(props.search)
+const source = params.get('source') ?? undefined
 const kind = ref<'spans' | 'events'>(params.get('kind') === 'spans' ? 'spans' : 'events')
 const shared = ['task_id', 'run_id', 'agent_id', 'error_type', 'from', 'to'] as const
 const specific = { spans: ['status', 'type', 'attributes', 'q'], events: ['severity', 'trace_id', 'mode'] }
@@ -17,7 +20,7 @@ const keys = [...shared, ...specific.events, ...specific.spans]
 const form = reactive(Object.fromEntries(keys.map(key => [key, key === 'from' || key === 'to' ? localTime(params.get(key)) : params.get(key) ?? ''])))
 const error = ref('')
 const applied = ref<Filters>(Object.fromEntries([...params].filter(([key]) => [...shared, ...specific[kind.value]].includes(key))))
-const list = useCursor((cursor, signal) => v2.search(kind.value, applied.value, cursor, signal))
+const list = useCursor((cursor, signal) => v2.search(kind.value, { ...applied.value, ...captureFilters(props.scope) }, cursor, signal))
 function apply() {
   error.value = ''
   try {
@@ -29,13 +32,13 @@ function apply() {
       fields.attributes = JSON.stringify(parsed)
       if (new TextEncoder().encode(fields.attributes).length > 2048) throw new Error('属性过滤最多 2 KiB')
     }
-    const href = link('search', { kind: kind.value, ...fields, ...window })
+    const href = link('search', { kind: kind.value, source, ...fields, ...window })
     if (location.hash === href) void list.reset()
     else location.hash = href
   } catch (cause) { error.value = errorMessage(cause) }
 }
 function switchKind() {
-  location.hash = link('search', { kind: kind.value })
+  location.hash = link('search', { ...Object.fromEntries(params), kind: kind.value })
 }
 onMounted(() => void list.load())
 </script>
@@ -57,16 +60,16 @@ onMounted(() => void list.load())
       <label>时钟模式 <select v-model="form.mode"><option value="">全部</option><option>REALTIME</option><option>VIRTUAL</option><option>LEGACY</option></select></label>
     </template>
     <label>开始时间 <input v-model="form.from" type="datetime-local" step="0.001" /></label><label>结束时间 <input v-model="form.to" type="datetime-local" step="0.001" /></label>
-    <div class="actions"><button>检索</button><a :href="link('search', { kind })">清空</a></div>
+    <div class="actions"><button>检索</button><a :href="link('search', { kind, source })">清空</a></div>
     <small>应用后可直接分享地址栏链接。结束时间不包含在结果中。</small>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </form></section>
   <section class="card"><h2>检索结果</h2>
     <LoadState :loading="list.loading.value" :error="list.error.value" :empty="!list.items.value.length" @retry="list.reset()">
-      <div class="table-wrap v2-scroll"><table><thead><tr><th>名称</th><th>状态 / 等级</th><th>时间</th><th>轨迹</th><th>数据</th></tr></thead><tbody>
+      <div class="table-wrap v2-scroll"><table><thead><tr><th>名称</th><th>状态 / 等级</th><th>来源</th><th>时间</th><th>轨迹</th><th>数据</th></tr></thead><tbody>
         <tr v-for="row in list.items.value" :key="row.event_id ?? row.run_id + ':' + row.span_id">
           <td>{{ row.event_name ?? row.span_name }}<small>{{ row.message }}</small></td><td>{{ row.severity ?? row.status }}</td>
-          <td>{{ time(row.occurred_at ?? row.start_time ?? null) }}</td><td><a :href="traceLink(row.run_id, row.span_id, row.event_id)">定位轨迹</a></td>
+          <td>{{ runSourceLabel(row.source_type, row.capture_kind) }}</td><td>{{ time(row.occurred_at ?? row.start_time ?? null) }}</td><td><a :href="traceLink(row.run_id, row.span_id, row.event_id)">定位轨迹</a></td>
           <td><JsonDetails label="记录详情" :value="row" /></td>
         </tr>
       </tbody></table></div>

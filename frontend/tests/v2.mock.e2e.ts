@@ -62,22 +62,38 @@ function sse(record: (typeof fixtures.journal)[number]) {
   return `id: ${record.seq}\r\nevent: ${record.kind}\r\ndata: ${JSON.stringify(record)}\r\n\r\n`
 }
 
-test('首页、全部主导航以及移动端直达', async ({ page }) => {
+test('桌面总览、顶部导航和资源入口', async ({ page }) => {
   const jsErrors: string[] = []
   page.on('pageerror', error => jsErrors.push(error.message))
   await mock(page)
-  await page.setViewportSize({ width: 390, height: 844 })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '运行总览', exact: true })).toBeVisible()
   await expect(page.getByText('P95 执行耗时')).toBeVisible()
-  await capture(page, 'agent-v2-overview-mobile.png')
-  for (const label of ['工作流', '运行中心', '轨迹分析', '日志检索', '运行对比', '数据库实验', '数据与设计']) {
-    await page.getByRole('link', { name: label, exact: true }).click()
+  await expect(page.getByRole('heading', { name: '状态分布' })).toBeVisible()
+  await page.getByRole('button', { name: '浅色', exact: true }).click()
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.getByRole('button', { name: '深色', exact: true }).click()
+  await capture(page, 'agent-overview-desktop.png')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  for (const [label, menu] of [['工作流', ''], ['运行中心', ''], ['轨迹分析', '轨迹工具'], ['日志检索', '轨迹工具'], ['运行对比', '轨迹工具'], ['数据库实验', '数据与资源'], ['数据与设计', '数据与资源']]) {
+    if (menu) await nav.locator('summary').getByText(menu, { exact: true }).click()
+    await nav.getByRole('link', { name: label, exact: true }).click()
     await expect(page.getByRole('heading', { name: label, exact: true })).toBeVisible()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
-  await page.getByRole('link', { name: '快速执行', exact: true }).click()
-  await expect(page.getByRole('button', { name: '创建并执行' })).toBeVisible()
+  await nav.getByRole('link', { name: '回归诊断', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Agent 回归诊断' })).toBeVisible()
+  await nav.locator('summary').getByText('数据与资源', { exact: true }).click()
+  await nav.getByRole('link', { name: '任务与 Agent', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '任务管理' })).toBeVisible()
+  await page.getByRole('navigation', { name: '资源类型' }).getByRole('link', { name: 'Agent', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Agent 管理' })).toBeVisible()
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.goto('/#/quick')
+  await expect(page.getByRole('heading', { name: '页面不存在' })).toBeVisible()
   expect(jsErrors).toEqual([])
 })
 
@@ -282,16 +298,15 @@ test('拓扑显示 50 节点并保留 500 Span，LEGACY 切换为静态详情', 
   const drawer = page.getByRole('dialog', { name: '节点和 Span 详情' })
   await expect(drawer.getByRole('heading', { name: 'n49', exact: true })).toBeVisible()
   await expect.poll(async () => {
-    const box = await drawer.boundingBox()
-    return !!box && box.x > 0 && box.x + box.width === 1440
+    const [box, graph] = await Promise.all([drawer.boundingBox(), page.locator('.graph-viewport').boundingBox()])
+    return !!box && !!graph && graph.x + graph.width <= box.x && box.x + box.width <= 1440
   }).toBe(true)
   await page.keyboard.press('Escape')
-  await page.setViewportSize({ width: 390, height: 844 })
   const firstSpan = page.locator('.graph-node').first()
   await firstSpan.focus()
   await page.keyboard.press('Enter')
   await expect(drawer).toBeVisible()
-  await expect.poll(async () => (await drawer.boundingBox())?.width).toBe(390)
+  await expect.poll(async () => (await drawer.boundingBox())?.width).toBeLessThan(700)
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.keyboard.press('Escape')
   await expect(firstSpan).toBeFocused()
@@ -299,6 +314,38 @@ test('拓扑显示 50 节点并保留 500 Span，LEGACY 切换为静态详情', 
   await page.reload()
   await expect(page.getByText(/LEGACY · 静态轨迹/)).toBeVisible()
   await expect(page.getByRole('button', { name: '事件 / 回放' })).toHaveCount(0)
+})
+
+test('拖动单个拓扑节点，键盘可移动且点击仍可打开', async ({ page }) => {
+  await mock(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(trace)
+  const node = page.locator('.graph-node').first()
+  await expect(node).toBeVisible()
+  const before = (await node.boundingBox())!
+  const other = page.locator('.graph-node').nth(1)
+  const untouched = (await other.boundingBox())!
+  const canvas = page.locator('.graph-viewport canvas')
+  const initialLinks = await canvas.evaluate(el => (el as HTMLCanvasElement).toDataURL())
+  await page.mouse.move(before.x + 15, before.y + 15)
+  await page.mouse.down()
+  await page.mouse.move(before.x + 87, before.y + 39, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(async () => Math.round((await node.boundingBox())!.x - before.x)).toBe(72)
+  expect(await other.boundingBox()).toEqual(untouched)
+  await expect.poll(() => canvas.evaluate(el => (el as HTMLCanvasElement).toDataURL())).not.toBe(initialLinks)
+  await expect.poll(() => canvas.evaluate(el => {
+    const { width, height } = el as HTMLCanvasElement
+    return (el as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, width, height).data.some((value, index) => index % 4 === 3 && value > 0)
+  })).toBe(true)
+  await expect(page.getByRole('dialog', { name: '节点和 Span 详情' })).toBeHidden()
+  await node.focus()
+  await page.keyboard.press('Shift+ArrowRight')
+  await expect.poll(async () => Math.round((await node.boundingBox())!.x - before.x)).toBe(92)
+  await page.getByRole('button', { name: '还原节点位置' }).click()
+  await expect.poll(async () => Math.round((await node.boundingBox())!.x - before.x)).toBe(0)
+  await node.click()
+  await expect(page.getByRole('dialog', { name: '节点和 Span 详情' })).toBeVisible()
 })
 
 test('检索游标与分享条件，以及同版本运行对比', async ({ page }) => {
@@ -322,7 +369,9 @@ test('检索游标与分享条件，以及同版本运行对比', async ({ page 
   await expect(page.getByLabel('Run ID')).toHaveValue(ids.run_id)
   await page.getByRole('link', { name: '定位轨迹' }).click()
   await expect(page.getByLabel('节点和 Span 详情')).toBeVisible()
-  await page.getByRole('link', { name: '运行对比', exact: true }).click()
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.locator('summary').getByText('轨迹工具', { exact: true }).click()
+  await nav.getByRole('link', { name: '运行对比', exact: true }).click()
   await page.getByLabel('选择 ' + ids.run_id).check()
   await page.getByLabel('选择 ' + second).check()
   await page.getByRole('button', { name: '比较 2 个 Run' }).click()
@@ -366,6 +415,18 @@ test('六类实验保持冻结参数，查看样本和导出，数据目录及�
     await page.getByRole('button', { name: resultVariant(i), exact: true }).click()
     await page.getByRole('button', { name: '样本 0', exact: true }).click()
     await expect(page.getByText('全部指标与正确性证据')).toBeVisible()
+    if (i === 0) {
+      await page.getByRole('button', { name: '设为对照样本' }).click()
+      await page.getByRole('button', { name: fixtures.experiment_results[0].trials[1].variant, exact: true }).click()
+      await page.getByRole('button', { name: '样本 0', exact: true }).click()
+      await expect(page.getByRole('list', { name: 'PostgreSQL 执行计划树' })).toHaveCount(2)
+      if (process.env.V2_SCREENSHOT_DIR) {
+        await page.setViewportSize({ width: 1440, height: 900 })
+        await page.locator('.db-plan-grid').screenshot({ path: join(process.env.V2_SCREENSHOT_DIR, 'experiment-plan-contract.png') })
+      }
+      await page.getByRole('button', { name: '计划 JSON' }).click()
+      await expect(page.getByRole('list', { name: 'PostgreSQL 执行计划树' })).toHaveCount(0)
+    }
   }
   expect(submitted).toEqual(fixtures.experiment_requests)
   const download = page.waitForEvent('download')
@@ -387,3 +448,39 @@ test('六类实验保持冻结参数，查看样本和导出，数据目录及�
 })
 
 function resultVariant(index: number) { return fixtures.experiment_results[index].trials[0].variant }
+
+test('回归诊断优先打开已完成批次，空库仅准备一次演示', async ({ page }) => {
+  await mock(page)
+  const completed = { batch_id: 'complete', title: '已保存演示', workflow: '双路检索', baseline_version: 1,
+    candidate_version: 2, is_demo: true, is_complete: true, created_at: '2026-11-16T10:00:00Z' }
+  const pending = { ...completed, batch_id: 'pending', is_complete: false }
+  let available = [pending, completed]
+  let posts = 0
+  await page.route(/\/api\/v4\/regression(?:\/|$)/, async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/demo')) {
+      posts++
+      expect(route.request().headers()['idempotency-key']).toBe('regression-starter-demo-v1')
+      available = [completed]
+      return route.fulfill({ json: envelope({ batch_id: completed.batch_id }) })
+    }
+    if (path.endsWith('/regression')) return route.fulfill({ json: envelope({ batches: available, versions: [] }) })
+    expect(path).toMatch(/\/batches\/complete$/)
+    return route.fulfill({ json: envelope({ batch: completed, pairs: [], regressed: false, nodes: [], unaligned_nodes: [],
+      metrics: { complete: 0, baseline_success: 24, candidate_success: 24, successful_pairs: 24,
+        baseline_p95_ms: 590, candidate_p95_ms: 990, baseline_queue_p95_ms: 0, candidate_queue_p95_ms: 0 },
+    }) })
+  })
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '回归诊断' }).click()
+  await expect(page).toHaveURL(/batch=complete$/)
+  await expect(page.locator('.reg-metrics')).toContainText('590.0')
+  expect(posts).toBe(0)
+  available = []
+  await page.goto('/#/regression')
+  await expect(page).toHaveURL(/batch=complete$/)
+  await expect(page.locator('.reg-metrics')).toBeVisible()
+  await page.goto('/#/regression')
+  await expect(page.locator('.reg-metrics')).toContainText('990.0')
+  expect(posts).toBe(1)
+})

@@ -6,7 +6,8 @@ from sqlalchemy import text
 
 from app.core.database import get_engine
 from app.core.errors import AppError
-from app.lab.database import configured_url
+from app.lab import loader
+from app.lab.database import configured_url, engine as lab_engine
 from app.repositories.v2 import audit, encode, one, rows
 from app.services.v2_runs import idempotency, save_key
 
@@ -51,15 +52,47 @@ def register_dataset(body):
 
 
 def finalize(dataset_id, body):
-    with get_engine().connect() as conn:
-        one(conn, "SELECT * FROM dataset_manifests WHERE dataset_id=:id", id=dataset_id)
-    # The frozen baseline does not define canonical logical records/count keys.
-    # Accepting the supplied hash here would falsely certify client assertions.
-    raise AppError(
-        409,
-        "FEATURE_NOT_AVAILABLE",
-        "Dataset verification awaits the shared logical-record and manifest contract",
-    )
+    requested = body.model_dump()
+    with get_engine().begin() as conn:
+        manifest = one(
+            conn,
+            "SELECT * FROM dataset_manifests WHERE dataset_id=:id FOR UPDATE",
+            id=dataset_id,
+        )
+        if manifest["purpose"] != "BENCHMARK":
+            raise AppError(
+                409,
+                "FEATURE_NOT_AVAILABLE",
+                "Only isolated BENCHMARK datasets support finalization",
+            )
+        if manifest["state"] == "READY":
+            loader.compare(manifest, requested)
+            return manifest
+        if manifest["state"] != "BUILDING":
+            raise AppError(
+                409, "CONFLICT", "Dataset loading failed; register a new dataset"
+            )
+        with lab_engine().begin() as lab:
+            lab.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            loader.prepare(lab, dataset_id)
+            if not loader.loaded(lab, dataset_id):
+                raise AppError(
+                    409,
+                    "CONFLICT",
+                    "Load the dataset into the isolated database before finalizing",
+                )
+            actual = loader.verify(lab, manifest)
+            loader.compare(actual, requested)
+            saved = one(
+                conn,
+                """UPDATE dataset_manifests SET state='READY',completed_at=now(),
+                  actual_counts=CAST(:counts AS jsonb),content_hash=:digest WHERE dataset_id=:id RETURNING *""",
+                counts=encode(actual["actual_counts"]),
+                digest=actual["content_hash"],
+                id=dataset_id,
+            )
+            audit(conn, "dataset.verified", "dataset", dataset_id, actual)
+            return saved
 
 
 def start(body, key):

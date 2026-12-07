@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { api } from '../api/client'
 import LoadState from '../components/LoadState.vue'
 import PageNav from '../components/PageNav.vue'
@@ -8,8 +8,15 @@ import type { AcceptedRun, Agent, SimulationConfig, Task } from '../types'
 import { time } from '../utils/format'
 import { traceHref } from '../utils/routes'
 
+defineProps<{ workflowOnly?: boolean }>()
+
 const tasks = usePage(api.tasks)
 const { items, meta, loading, error, load } = tasks
+const query = ref('')
+const currentPageTasks = computed(() => {
+  const term = query.value.trim().toLocaleLowerCase()
+  return items.value.filter(task => [task.title, task.scenario_type].some(value => value.toLocaleLowerCase().includes(term)))
+})
 const active = usePage((page, signal) => api.agents(page, 'ACTIVE', signal))
 const taskRequest = useRequest<Task>()
 const { data: task, loading: loadingTask, error: taskError } = taskRequest
@@ -26,13 +33,29 @@ const taskId = ref('')
 const bind = ref(false)
 const agents = ref<Agent[]>([])
 const validation = ref('')
+const createdNotice = ref('')
+const heading = ref<HTMLElement>()
+const taskTitle = ref<HTMLInputElement>()
+let detailsTrigger: HTMLElement | undefined
 const config = reactive({ agent_count: 3, min_spans: 8, max_spans: 20, failure_rate: 0.1, seed: 42 })
 const canStart = computed(() => !!task.value && !starting.value && (!bind.value || agents.value.length > 0))
 
 async function openTask(id: string) {
+  if (document.activeElement instanceof HTMLElement) detailsTrigger = document.activeElement
   taskId.value = id
   runError.value = validation.value = ''
-  await taskRequest.load(async signal => (await api.task(id, signal)).data)
+  void taskRequest.load(async signal => (await api.task(id, signal)).data)
+  await nextTick()
+  heading.value?.focus()
+}
+async function toggleForm() {
+  showForm.value = !showForm.value
+  if (showForm.value) { await nextTick(); taskTitle.value?.focus() }
+}
+function closeTask() {
+  taskRequest.cancel()
+  taskId.value = ''
+  detailsTrigger?.focus()
 }
 
 async function createTask() {
@@ -44,6 +67,7 @@ async function createTask() {
   }
   const created = await createRequest.load(async signal => (await api.createTask(input, signal)).data)
   if (!created) return
+  createdNotice.value = `已创建任务：${created.title}`
   taskId.value = created.task_id
   taskRequest.cancel()
   task.value = created
@@ -52,6 +76,8 @@ async function createTask() {
   title.value = description.value = ''
   scenario.value = 'GENERAL'
   void load(1)
+  await nextTick()
+  heading.value?.focus()
 }
 
 function toggleBinding() {
@@ -101,30 +127,33 @@ onMounted(() => void load())
 </script>
 
 <template>
-  <header class="page-heading">
-    <p class="eyebrow">TASKS</p>
-    <h1>任务管理</h1>
-    <p>查看已有任务，用同一个 Task 多次启动模拟 Run。</p>
+  <header class="page-heading resource-title">
+    <div><h1>任务管理</h1><p>管理可重复执行的任务，查看每个任务的运行历史。</p></div>
+    <button type="button" :aria-expanded="showForm" :disabled="creating || starting" @click="toggleForm">{{ showForm ? '收起表单' : '新建任务' }}</button>
   </header>
   <section class="card" aria-labelledby="tasks-list">
     <div class="section-heading">
       <h2 id="tasks-list">任务列表</h2>
-      <button type="button" :disabled="creating || starting" @click="showForm = !showForm">{{ showForm ? '收起表单' : '新建任务' }}</button>
+      <small v-if="meta">当前页 {{ items.length }} 条记录</small>
     </div>
     <form v-if="showForm" class="form-grid subpanel" @submit.prevent="createTask">
-      <label>任务名称 <input v-model="title" maxlength="200" required :disabled="creating" /></label>
-      <label>场景类型 <input v-model="scenario" maxlength="50" required :disabled="creating" /></label>
-      <label class="wide">任务描述 <textarea v-model="description" rows="2" :disabled="creating" /></label>
+      <label>任务名称 <input ref="taskTitle" v-model="title" name="title" autocomplete="off" maxlength="200" required :disabled="creating" /></label>
+      <label>场景类型 <input v-model="scenario" name="scenario" autocomplete="off" maxlength="50" required :disabled="creating" /></label>
+      <label class="wide">任务描述 <textarea v-model="description" name="description" rows="2" :disabled="creating" /></label>
       <button :disabled="creating || !title.trim() || !scenario.trim()">{{ creating ? '正在创建…' : '创建任务' }}</button>
       <p v-if="createError" role="alert" class="error wide">{{ createError }}</p>
     </form>
+    <p v-if="createdNotice" class="resource-notice" role="status">{{ createdNotice }}</p>
+    <div class="resource-filters"><label>搜索当前页 <input v-model="query" name="task-query" type="search" autocomplete="off" placeholder="任务名称或场景…" /></label>
+      <button v-if="query" type="button" class="secondary" @click="query = ''">清除搜索</button></div>
     <LoadState :loading="loading" :error="error" :empty="!items.length" empty-text="暂无任务，可以先新建一个任务。" @retry="load()">
-      <div class="table-wrap">
+      <p v-if="!currentPageTasks.length" class="empty">当前页没有匹配项。试试清除搜索或切换分页。</p>
+      <div v-else class="table-wrap resource-table" tabindex="0" aria-label="任务列表，可滚动">
         <table>
           <thead><tr><th>任务名称</th><th>场景</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="item in items" :key="item.task_id">
-              <td>{{ item.title }}</td><td>{{ item.scenario_type }}</td><td>{{ time(item.created_at) }}</td>
+            <tr v-for="item in currentPageTasks" :key="item.task_id" :class="{ 'v2-selected': item.task_id === taskId }">
+              <th scope="row">{{ item.title }}</th><td><span class="badge">{{ item.scenario_type }}</span></td><td>{{ time(item.created_at) }}</td>
               <td><button type="button" class="link-button" :disabled="starting || creating" @click="openTask(item.task_id)">查看 {{ item.title }}</button></td>
             </tr>
           </tbody>
@@ -135,7 +164,7 @@ onMounted(() => void load())
   </section>
 
   <section v-if="taskId" class="card" aria-labelledby="task-details">
-    <h2 id="task-details">任务详情</h2>
+    <div class="section-heading"><h2 id="task-details" ref="heading" tabindex="-1">任务详情</h2><button type="button" class="secondary" :disabled="starting" @click="closeTask">关闭详情</button></div>
     <LoadState :loading="loadingTask" :error="taskError" @retry="openTask(taskId)">
       <template v-if="task">
         <h3>{{ task.title }}</h3>
@@ -145,8 +174,8 @@ onMounted(() => void load())
           <dt>描述</dt><dd>{{ task.description ?? '—' }}</dd>
           <dt>创建时间</dt><dd>{{ time(task.created_at) }}</dd>
         </dl>
-        <p><a :href="`#/runs?task=${encodeURIComponent(task.task_id)}`">查看该任务的运行历史</a></p>
-        <form class="subpanel" @submit.prevent="startRun">
+        <p><a :href="workflowOnly ? `#/run-center?task_id=${encodeURIComponent(task.task_id)}` : `#/runs?task=${encodeURIComponent(task.task_id)}`">查看该任务的运行历史</a></p>
+        <form v-if="!workflowOnly" class="subpanel" @submit.prevent="startRun">
           <h3>启动模拟 Run</h3>
           <fieldset :disabled="starting">
             <legend>研究场景参数</legend>

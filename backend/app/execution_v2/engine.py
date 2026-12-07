@@ -32,6 +32,7 @@ def node_random(seed: int, node_key: str, attempt_no: int) -> random.Random:
 class _Execution:
     def __init__(self, context, sink):
         self.context, self.sink = context, sink
+        self.node_observer = value(context, "node_observer")
         self.definition = value(context, "definition")
         report = validate_workflow(self.definition)
         if not report["valid"]:
@@ -415,6 +416,16 @@ class _Execution:
             return
         self.inflight.pop(key)
         finished_at = item.get("failed_at", self.clock.now())
+        if not failed and self.node_observer is not None:
+            evidence = await self.node_observer(key)
+            if evidence is not None:
+                event_name, attributes = evidence
+                self.recorder.event(
+                    item["span_id"],
+                    event_name,
+                    attributes=attributes,
+                    occurred_at=finished_at,
+                )
         self.recorder.event(
             item["span_id"],
             "node.failed" if failed else "node.completed",

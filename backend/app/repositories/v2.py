@@ -39,7 +39,9 @@ def audit(conn, action, kind, resource_id, details=None, actor="LOCAL_OPERATOR")
     )
 
 
-def system_event(conn, run_id, kind, payload, epoch, batch_id=None, batch_hash=None):
+def system_event(
+    conn, run_id, kind, payload, epoch, batch_id=None, batch_hash=None, *, occurred_at=None
+):
     from app.contracts.v2 import digest
 
     seq = conn.execute(
@@ -57,7 +59,7 @@ def system_event(conn, run_id, kind, payload, epoch, batch_id=None, batch_hash=N
         payload = {**payload, "final_seq": seq}
     conn.execute(
         text("""INSERT INTO run_journal(run_id,seq,batch_id,batch_hash,producer_event_id,kind,payload,payload_hash,lease_epoch,occurred_at)
-      VALUES(:id,:seq,:batch,:hash,:event,:kind,CAST(:payload AS jsonb),:payload_hash,:epoch,clock_timestamp())"""),
+      VALUES(:id,:seq,:batch,:hash,:event,:kind,CAST(:payload AS jsonb),:payload_hash,:epoch,coalesce(CAST(:at AS timestamptz),clock_timestamp()))"""),
         {
             "id": run_id,
             "seq": seq,
@@ -68,6 +70,7 @@ def system_event(conn, run_id, kind, payload, epoch, batch_id=None, batch_hash=N
             "payload": encode(payload),
             "payload_hash": digest(payload),
             "epoch": epoch,
+            "at": occurred_at,
         },
     )
     return seq

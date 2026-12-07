@@ -6,11 +6,12 @@ import { errorMessage, useRequest } from '../composables/requests'
 import type { Agent, Task } from '../types'
 import { ms, time, utcWindow } from '../utils/format'
 import { v2, type Filters } from './api'
+import { captureFilters, runSourceLabel } from './capture'
 import CursorNav from './CursorNav.vue'
 import { link, localTime, traceLink, useCursor, useSubmission } from './state'
-import type { Dataset, RunStart, RunView, Version } from './types'
+import type { CaptureScope, Dataset, RunStart, RunView, Version } from './types'
 
-const props = defineProps<{ versionId?: string; search: string }>()
+const props = defineProps<{ versionId?: string; search: string; scope?: CaptureScope }>()
 const query = new URLSearchParams(props.search)
 const drafts = reactive({
   task_id: query.get('task_id') ?? '', version_id: query.get('version_id') ?? '', status: query.get('status') ?? '',
@@ -18,7 +19,7 @@ const drafts = reactive({
   from: localTime(query.get('from')), to: localTime(query.get('to')),
 })
 const filters = ref<Filters>(Object.fromEntries([...query].filter(([key]) => key in drafts)))
-const list = useCursor((cursor, signal) => v2.runs(filters.value, cursor, signal))
+const list = useCursor((cursor, signal) => v2.runs({ ...filters.value, ...captureFilters(props.scope) }, cursor, signal))
 const resources = useRequest<{ tasks: Task[]; agents: Agent[] }>()
 const datasets = useCursor(v2.datasets)
 const version = useRequest<Version>()
@@ -50,7 +51,7 @@ function apply() {
   submitError.value = ''
   try {
     const next = { ...drafts, ...utcWindow(drafts.from, drafts.to) }
-    const href = link('run-center', next)
+    const href = link('run-center', { ...next, source: query.get('source') ?? undefined })
     if (location.hash === href) void list.reset()
     else location.hash = href
   } catch (cause) { submitError.value = errorMessage(cause) }
@@ -131,20 +132,25 @@ onMounted(() => {
       <label>时钟模式 <select v-model="drafts.mode"><option value="">全部</option><option>REALTIME</option><option>VIRTUAL</option><option>LEGACY</option></select></label>
       <label>开始时间 <input v-model="drafts.from" type="datetime-local" step="0.001" /></label>
       <label>结束时间 <input v-model="drafts.to" type="datetime-local" step="0.001" /></label>
-      <div class="actions"><button>筛选运行</button><a href="#/run-center">清空</a></div>
+      <div class="actions"><button>筛选运行</button><a :href="link('run-center', { source: query.get('source') ?? undefined })">清空</a></div>
     </form>
   </section>
 
   <section class="card">
     <div class="section-heading"><h2>运行列表</h2><div class="actions"><button class="secondary" @click="list.load()">刷新列表</button><button @click="launch()">启动工作流</button></div></div>
     <LoadState :loading="list.loading.value" :error="list.error.value" :empty="!list.items.value.length" @retry="list.reset()">
-      <div class="table-wrap v2-scroll"><table><thead><tr><th>运行</th><th>业务 / 执行</th><th>模式</th><th>排队时间</th><th>排队 / 执行耗时</th><th>操作</th></tr></thead>
+      <div class="table-wrap v2-scroll"><table><thead><tr><th>运行</th><th>来源</th><th>业务 / 执行</th><th>模式</th><th>提交时间</th><th>排队 / 执行耗时</th><th>操作</th></tr></thead>
         <tbody><tr v-for="run in list.items.value" :key="run.run_id">
-          <td><a :href="traceLink(run.run_id)">{{ run.workflow_name ?? run.run_id }}</a><small>版本 {{ run.version_no ?? '—' }}</small></td>
+          <td>
+            <a :href="traceLink(run.run_id)">{{ run.workflow_name ?? run.run_id }}</a>
+            <small>版本 {{ run.version_no ?? '—' }}<template v-if="run.capture"> · {{ run.capture.input_key }} · {{ run.capture.topic }}</template></small>
+            <small v-if="run.status === 'FAILED' && run.error_summary">{{ run.error_summary }}</small>
+          </td>
+          <td>{{ runSourceLabel(run.source_type, run.capture?.kind) }}</td>
           <td><span :class="['badge', run.status]">{{ run.status }}</span> {{ run.execution_state ?? '—' }}<small v-if="run.cancel_requested_at && run.status === 'RUNNING'">已请求取消</small></td>
-          <td>{{ run.mode }}</td><td>{{ time(run.queued_at) }}</td><td>{{ ms(run.queue_duration_ms) }} / {{ ms(run.execution_duration_ms) }}</td>
+          <td>{{ run.mode }}</td><td>{{ time(run.capture ? run.execution_started_at : run.queued_at) }}</td><td>{{ ms(run.queue_duration_ms) }} / {{ ms(run.execution_duration_ms) }}</td>
           <td><button v-if="run.mode !== 'LEGACY' && run.status === 'RUNNING'" class="secondary" :disabled="action.loading.value || !!run.cancel_requested_at" @click="cancel(run)">取消运行</button>
-            <button v-else-if="run.version_id && run.status !== 'RUNNING'" class="secondary" @click="launch(run)">再次执行</button></td>
+            <button v-else-if="run.version_id && run.status !== 'RUNNING'" class="secondary" @click="launch(run)">{{ run.capture ? '复跑工作流' : '再次执行' }}</button></td>
         </tr></tbody></table></div>
     </LoadState>
     <CursorNav :back="!!list.trail.value.length" :forward="!!list.nextCursor.value" :loading="list.loading.value" @previous="list.previous" @next="list.next" />
@@ -155,6 +161,7 @@ onMounted(() => {
   <section v-if="showLauncher" class="card">
     <h2>{{ retryId ? '再次执行工作流' : '启动工作流' }}</h2>
     <form @submit.prevent="submit">
+      <p v-if="list.items.value.find(run => run.run_id === retryId)?.capture" class="muted">当前启动器按工作流配置执行模拟任务。真实模型采集通过采集脚本执行。</p>
       <fieldset :disabled="action.loading.value || !!submission.attempt.value">
         <LoadState :loading="resources.loading.value" :error="resources.error.value" @retry="loadResources">
           <div class="form-grid">
@@ -163,7 +170,7 @@ onMounted(() => {
             <label>工作流版本 <input v-model.trim="versionId" :readonly="!!retryId" required /></label>
             <button type="button" class="secondary" :disabled="version.loading.value || !versionId" @click="loadVersion">载入版本</button>
           </div>
-          <p v-if="!resources.data.value?.tasks.length">暂无 Task。<a href="#/tasks">创建任务</a></p>
+          <p v-if="!resources.data.value?.tasks.length">暂无任务。<a href="#/resources?kind=tasks">创建任务</a></p>
           <p><a href="#/workflows">从工作流页面选择已发布的版本</a></p>
           <p v-if="version.error.value" class="error" role="alert">{{ version.error.value }}</p>
           <div v-if="version.data.value && version.data.value.version_id === versionId" class="subpanel">
@@ -183,7 +190,7 @@ onMounted(() => {
               </label>
             </div>
             <p v-if="!start.unbound && version.data.value.definition.roles.length && !resources.data.value?.agents.length">
-              暂无启用 Agent。<a href="#/agents">管理 Agent</a>或选择无绑定模拟。
+              暂无启用 Agent。<a href="#/resources?kind=agents">管理 Agent</a>或选择无绑定模拟。
             </p>
           </div>
         </LoadState>

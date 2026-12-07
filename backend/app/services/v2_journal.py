@@ -12,8 +12,9 @@ from app.core.database import get_engine
 from app.core.errors import AppError
 from app.models.tables import tables
 from app.repositories.v2 import audit, encode, journal, one, rows, system_event
-from app.services import v2_engine, v2_runs, v2_projection
+from app.services import regression_facts, v2_engine, v2_runs, v2_projection
 from app.services.run_completion import validate_result
+from app.services.v3_impact_runtime import persist_result
 
 
 def semantic_hash(batch):
@@ -24,7 +25,9 @@ def semantic_hash(batch):
     return digest(value)
 
 
-def project_terminal(conn, execution, projection, *, complete=True, final_seq=None):
+def project_terminal(
+    conn, execution, projection, *, complete=True, final_seq=None, captured_end=None
+):
     run_id = execution["run_id"]
     run = one(conn, "SELECT * FROM runs WHERE run_id=:id FOR UPDATE", id=run_id)
     if run["status"] != "RUNNING":
@@ -45,6 +48,7 @@ def project_terminal(conn, execution, projection, *, complete=True, final_seq=No
         conn.execute(
             insert(t["span_events"]), [{**e, "run_id": run_id} for e in events]
         )
+    persist_result(conn, run_id, status, spans, events)
     for link in projection.get("links", []):
         conn.execute(
             text("""INSERT INTO span_links(run_id,source_span_id,target_span_id,link_type)
@@ -70,9 +74,13 @@ def project_terminal(conn, execution, projection, *, complete=True, final_seq=No
             execution["lease_epoch"],
         )
     ended = conn.execute(
-        text("""UPDATE runs SET status=:status,ended_at=greatest(started_at,clock_timestamp()),error_summary=:error
-      WHERE run_id=:id RETURNING ended_at"""),
-        {"id": run_id, "status": status, "error": projection.get("error_summary")},
+        text("""UPDATE runs SET status=:status,
+      ended_at=greatest(started_at,coalesce(CAST(:captured_end AS timestamptz),clock_timestamp())),
+      error_summary=:error WHERE run_id=:id RETURNING ended_at"""),
+        {
+            "id": run_id, "status": status, "error": projection.get("error_summary"),
+            "captured_end": captured_end,
+        },
     ).scalar_one()
     checkpoint = copy.deepcopy(execution["checkpoint"])
     if checkpoint:
@@ -108,8 +116,9 @@ def project_terminal(conn, execution, projection, *, complete=True, final_seq=No
                 if s["operation_type"] == "LLM"
             ),
             "wall": max(0, (ended - run["started_at"]).total_seconds() * 1000),
-            "queue": max(
-                0, ((started or ended) - execution["queued_at"]).total_seconds() * 1000
+            "queue": (
+                max(0, ((started or ended) - execution["queued_at"]).total_seconds() * 1000)
+                if captured_end is None else None
             ),
             "execution": max(0, (ended - started).total_seconds() * 1000)
             if started
@@ -118,6 +127,12 @@ def project_terminal(conn, execution, projection, *, complete=True, final_seq=No
             "seq": seq,
         },
     )
+    if complete and conn.execute(
+        text("""SELECT EXISTS(SELECT 1 FROM regression_pairs WHERE baseline_run_id=:id
+        UNION ALL SELECT 1 FROM regression_pairs WHERE candidate_run_id=:id)"""),
+        {"id": run_id},
+    ).scalar_one():
+        regression_facts.persist(conn, run_id, seq)
     audit(
         conn,
         "run.finished",
@@ -130,138 +145,147 @@ def project_terminal(conn, execution, projection, *, complete=True, final_seq=No
 
 
 def commit(worker_id, batch):
+    with get_engine().begin() as conn:
+        return commit_in_transaction(conn, worker_id, batch)
+
+
+def commit_in_transaction(conn, worker_id, batch, *, captured_end=None):
     value = JournalBatch.model_validate(batch).root
+    if captured_end is not None and value["terminal"] is None:
+        raise ValueError("A capture must include a terminal record")
     hashed = semantic_hash(value)
     run_id = UUID(value["run_id"])
-    with get_engine().begin() as conn:
-        owned = v2_runs.lock_execution(conn, run_id)
-        receipts = rows(
-            conn,
-            """SELECT min(seq) AS first_seq,max(seq) AS last_seq,min(batch_hash) AS hash,
-          bool_or(kind='run.finished') AS terminal_committed FROM run_journal
-          WHERE run_id=:id AND batch_id=:batch HAVING count(*)>0""",
-            id=run_id,
-            batch=UUID(value["batch_id"]),
-        )
-        if receipts:
-            receipt = receipts[0]
-            if receipt.pop("hash") != hashed:
-                raise AppError(409, "IDEMPOTENCY_CONFLICT", "Batch content changed")
-            return {
-                "run_id": str(run_id),
-                "batch_id": value["batch_id"],
-                **receipt,
-                "duplicate": True,
-            }
-        v2_runs.require_lease(owned, worker_id, value["lease_epoch"])
-        if owned["last_seq"] != value["expected_last_seq"]:
-            raise AppError(
-                409,
-                "CHECKPOINT_CONFLICT",
-                "Journal advanced",
-                {"last_seq": owned["last_seq"]},
-            )
-        version = one(
-            conn,
-            "SELECT definition_hash FROM workflow_versions WHERE version_id=:id",
-            id=owned["version_id"],
-        )
-        checkpoint = copy.deepcopy(value["checkpoint"])
-        if (
-            checkpoint["definition_hash"] != version["definition_hash"]
-            or checkpoint["clock_mode"] != owned["config"]["mode"]
-            or checkpoint["journal_seq"] != value["expected_last_seq"]
-        ):
-            raise AppError(
-                422, "VALIDATION_ERROR", "Checkpoint does not match execution"
-            )
-        producers = [UUID(e["producer_event_id"]) for e in value["events"]]
-        if conn.execute(
-            text(
-                "SELECT EXISTS(SELECT 1 FROM run_journal WHERE run_id=:id AND producer_event_id=ANY(:ids))"
-            ),
-            {"id": run_id, "ids": producers},
-        ).scalar_one():
-            raise AppError(
-                409, "IDEMPOTENCY_CONFLICT", "Producer event was used in another batch"
-            )
-        terminal = value["terminal"]
-        last_seq = owned["last_seq"] + len(value["events"])
-        if last_seq + (1 if terminal else 0) > (5000 if terminal else 4936):
-            raise AppError(422, "BUDGET_EXCEEDED", "Journal budget exhausted")
-        for offset, event in enumerate(value["events"], owned["last_seq"] + 1):
-            conn.execute(
-                text("""INSERT INTO run_journal(run_id,seq,batch_id,batch_hash,producer_event_id,kind,payload,payload_hash,lease_epoch,occurred_at)
-              VALUES(:id,:seq,:batch,:hash,:event,:kind,CAST(:payload AS jsonb),:phash,:epoch,:at)"""),
-                {
-                    "id": run_id,
-                    "seq": offset,
-                    "batch": UUID(value["batch_id"]),
-                    "hash": hashed,
-                    "event": UUID(event["producer_event_id"]),
-                    "kind": event["kind"],
-                    "payload": encode(event["payload"]),
-                    "phash": digest(event["payload"]),
-                    "epoch": value["lease_epoch"],
-                    "at": event["occurred_at"],
-                },
-            )
-        checkpoint["journal_seq"] = last_seq
-        conn.execute(
-            text(
-                "UPDATE run_executions SET last_seq=:seq,checkpoint=CAST(:checkpoint AS jsonb) WHERE run_id=:id"
-            ),
-            {"id": run_id, "seq": last_seq, "checkpoint": encode(checkpoint)},
-        )
-        if terminal:
-            last_seq = system_event(
-                conn,
-                run_id,
-                "run.finished",
-                {**terminal, "projection_complete": True},
-                owned["lease_epoch"],
-                UUID(value["batch_id"]),
-                hashed,
-            )
-            checkpoint["journal_seq"] = last_seq
-        projection = v2_engine.reduce_journal(jsonable_encoder(journal(conn, run_id)))
-        # A slow pure reducer must not extend a lease by holding this row lock.
-        owned["db_now"] = conn.scalar(text("SELECT clock_timestamp()"))
-        v2_runs.require_lease(owned, worker_id, value["lease_epoch"])
-        if len(projection["spans"]) > 500 or len(projection["events"]) > (
-            2000 if terminal else 1984
-        ):
-            raise AppError(422, "BUDGET_EXCEEDED", "Projection budget exhausted")
-        live_bytes = len(
-            json.dumps(
-                {k: projection[k] for k in ("nodes", "spans", "links")},
-                ensure_ascii=False,
-            ).encode("utf-8")
-        )
-        if live_bytes > 2 * 1024 * 1024:
-            raise AppError(
-                422, "BUDGET_EXCEEDED", "Live projection exceeds the snapshot budget"
-            )
-        owned["checkpoint"] = checkpoint
-        if terminal:
-            closed = projection["closed_result"]
-            if (
-                closed is None
-                or closed["final_status"] != terminal["status"]
-                or closed.get("error_summary") != terminal["error_summary"]
-            ):
-                raise AppError(
-                    422, "VALIDATION_ERROR", "Terminal projection does not match batch"
-                )
-            last_seq = project_terminal(conn, owned, closed, final_seq=last_seq)
+    owned = v2_runs.lock_execution(conn, run_id)
+    receipts = rows(
+        conn,
+        """SELECT min(seq) AS first_seq,max(seq) AS last_seq,min(batch_hash) AS hash,
+      bool_or(kind='run.finished') AS terminal_committed FROM run_journal
+      WHERE run_id=:id AND batch_id=:batch HAVING count(*)>0""",
+        id=run_id,
+        batch=UUID(value["batch_id"]),
+    )
+    if receipts:
+        receipt = receipts[0]
+        if receipt.pop("hash") != hashed:
+            raise AppError(409, "IDEMPOTENCY_CONFLICT", "Batch content changed")
         return {
             "run_id": str(run_id),
             "batch_id": value["batch_id"],
-            "first_seq": owned["last_seq"] + 1,
-            "last_seq": last_seq,
-            "duplicate": False,
-            "terminal_committed": terminal is not None,
+            **receipt,
+            "duplicate": True,
         }
+    v2_runs.require_lease(owned, worker_id, value["lease_epoch"])
+    if owned["last_seq"] != value["expected_last_seq"]:
+        raise AppError(
+            409,
+            "CHECKPOINT_CONFLICT",
+            "Journal advanced",
+            {"last_seq": owned["last_seq"]},
+        )
+    version = one(
+        conn,
+        "SELECT definition_hash FROM workflow_versions WHERE version_id=:id",
+        id=owned["version_id"],
+    )
+    checkpoint = copy.deepcopy(value["checkpoint"])
+    if (
+        checkpoint["definition_hash"] != version["definition_hash"]
+        or checkpoint["clock_mode"] != owned["config"]["mode"]
+        or checkpoint["journal_seq"] != value["expected_last_seq"]
+    ):
+        raise AppError(
+            422, "VALIDATION_ERROR", "Checkpoint does not match execution"
+        )
+    producers = [UUID(e["producer_event_id"]) for e in value["events"]]
+    if conn.execute(
+        text(
+            "SELECT EXISTS(SELECT 1 FROM run_journal WHERE run_id=:id AND producer_event_id=ANY(:ids))"
+        ),
+        {"id": run_id, "ids": producers},
+    ).scalar_one():
+        raise AppError(
+            409, "IDEMPOTENCY_CONFLICT", "Producer event was used in another batch"
+        )
+    terminal = value["terminal"]
+    last_seq = owned["last_seq"] + len(value["events"])
+    if last_seq + (1 if terminal else 0) > (5000 if terminal else 4936):
+        raise AppError(422, "BUDGET_EXCEEDED", "Journal budget exhausted")
+    for offset, event in enumerate(value["events"], owned["last_seq"] + 1):
+        conn.execute(
+            text("""INSERT INTO run_journal(run_id,seq,batch_id,batch_hash,producer_event_id,kind,payload,payload_hash,lease_epoch,occurred_at)
+          VALUES(:id,:seq,:batch,:hash,:event,:kind,CAST(:payload AS jsonb),:phash,:epoch,:at)"""),
+            {
+                "id": run_id,
+                "seq": offset,
+                "batch": UUID(value["batch_id"]),
+                "hash": hashed,
+                "event": UUID(event["producer_event_id"]),
+                "kind": event["kind"],
+                "payload": encode(event["payload"]),
+                "phash": digest(event["payload"]),
+                "epoch": value["lease_epoch"],
+                "at": event["occurred_at"],
+            },
+        )
+    checkpoint["journal_seq"] = last_seq
+    conn.execute(
+        text(
+            "UPDATE run_executions SET last_seq=:seq,checkpoint=CAST(:checkpoint AS jsonb) WHERE run_id=:id"
+        ),
+        {"id": run_id, "seq": last_seq, "checkpoint": encode(checkpoint)},
+    )
+    if terminal:
+        last_seq = system_event(
+            conn,
+            run_id,
+            "run.finished",
+            {**terminal, "projection_complete": True},
+            owned["lease_epoch"],
+            UUID(value["batch_id"]),
+            hashed,
+            occurred_at=captured_end,
+        )
+        checkpoint["journal_seq"] = last_seq
+    projection = v2_engine.reduce_journal(jsonable_encoder(journal(conn, run_id)))
+    # A slow pure reducer must not extend a lease by holding this row lock.
+    owned["db_now"] = conn.scalar(text("SELECT clock_timestamp()"))
+    v2_runs.require_lease(owned, worker_id, value["lease_epoch"])
+    if len(projection["spans"]) > 500 or len(projection["events"]) > (
+        2000 if terminal else 1984
+    ):
+        raise AppError(422, "BUDGET_EXCEEDED", "Projection budget exhausted")
+    live_bytes = len(
+        json.dumps(
+            {k: projection[k] for k in ("nodes", "spans", "links")},
+            ensure_ascii=False,
+        ).encode("utf-8")
+    )
+    if live_bytes > 2 * 1024 * 1024:
+        raise AppError(
+            422, "BUDGET_EXCEEDED", "Live projection exceeds the snapshot budget"
+        )
+    owned["checkpoint"] = checkpoint
+    if terminal:
+        closed = projection["closed_result"]
+        if (
+            closed is None
+            or closed["final_status"] != terminal["status"]
+            or closed.get("error_summary") != terminal["error_summary"]
+        ):
+            raise AppError(
+                422, "VALIDATION_ERROR", "Terminal projection does not match batch"
+            )
+        last_seq = project_terminal(
+            conn, owned, closed, final_seq=last_seq, captured_end=captured_end
+        )
+    return {
+        "run_id": str(run_id),
+        "batch_id": value["batch_id"],
+        "first_seq": owned["last_seq"] + 1,
+        "last_seq": last_seq,
+        "duplicate": False,
+        "terminal_committed": terminal is not None,
+    }
 
 
 def cancel(run_id):

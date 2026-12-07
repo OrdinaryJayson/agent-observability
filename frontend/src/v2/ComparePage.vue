@@ -4,13 +4,15 @@ import LoadState from '../components/LoadState.vue'
 import { useRequest } from '../composables/requests'
 import { count, ms } from '../utils/format'
 import { v2 } from './api'
+import { captureFilters, runSourceLabel } from './capture'
 import CursorNav from './CursorNav.vue'
 import JsonDetails from './JsonDetails.vue'
 import { traceLink, useCursor } from './state'
-import type { Comparison, RunView } from './types'
+import type { CaptureScope, Comparison, RunView } from './types'
 
+const props = defineProps<{ scope?: CaptureScope }>()
 const request = useRequest<Comparison>()
-const list = useCursor((cursor, signal) => v2.runs({}, cursor, signal))
+const list = useCursor((cursor, signal) => v2.runs(captureFilters(props.scope), cursor, signal))
 const chosen = ref<RunView[]>([])
 const top = computed(() => chosen.value[0])
 const hint = ref('')
@@ -42,10 +44,10 @@ onMounted(() => void list.load())
   <header class="page-heading"><h1>运行对比</h1><p>选择同版本、同时钟模式的 2–5 次终态运行。</p></header>
   <section class="card"><h2>选择运行</h2>
     <LoadState :loading="list.loading.value" :error="list.error.value" :empty="!list.items.value.length" @retry="list.reset()">
-      <div class="table-wrap"><table><thead><tr><th>选择</th><th>运行</th><th>模式</th><th>状态</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th>选择</th><th>运行</th><th>来源</th><th>模式</th><th>状态</th></tr></thead><tbody>
         <tr v-for="run in list.items.value" :key="run.run_id">
           <td><input type="checkbox" :aria-label="'选择 ' + run.run_id" :checked="chosen.some(item => item.run_id === run.run_id)" @change="change(run, $event)" /></td>
-          <td><a :href="traceLink(run.run_id)">{{ run.workflow_name ?? run.run_id }}</a> · 版本 {{ run.version_no ?? '—' }}</td><td>{{ run.mode }}</td><td>{{ run.status }}</td>
+          <td><a :href="traceLink(run.run_id)">{{ run.workflow_name ?? run.run_id }}</a> · 版本 {{ run.version_no ?? '—' }}<small v-if="run.capture">{{ run.capture.input_key }} · {{ run.capture.topic }}</small></td><td>{{ runSourceLabel(run.source_type, run.capture?.kind) }}</td><td>{{ run.mode }}</td><td>{{ run.status }}</td>
         </tr>
       </tbody></table></div>
     </LoadState>

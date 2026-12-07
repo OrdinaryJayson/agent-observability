@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import LoadState from '../components/LoadState.vue'
 import { errorMessage, useRequest } from '../composables/requests'
 import TracePage from '../pages/TracePage.vue'
 import { ms, time } from '../utils/format'
+import { timestamp } from '../utils/tree'
 import { v2 } from './api'
+import { runSourceLabel } from './capture'
 import GraphView from './GraphView.vue'
 import JsonDetails from './JsonDetails.vue'
 import Waterfall from './Waterfall.vue'
 import { fillJournal, project, replayBase, watchRun } from './journal'
+import { traceLink } from './state'
 import type { Definition, JournalEvent, Snapshot } from './types'
+import './trace-workspace.css'
 
 const props = defineProps<{ runId?: string; spanId?: string; eventId?: string }>()
 const snapshot = shallowRef<Snapshot>()
@@ -30,6 +34,7 @@ const focusedSeq = ref<number>()
 const replay = ref<number>()
 const speed = ref(1)
 const playing = ref(false)
+const onlyErrors = ref(false)
 const main = useRequest<{ legacy: true } | { legacy: false; initial: Snapshot; definition: Definition }>()
 const history = useRequest<boolean>()
 const analysis = useRequest<Awaited<ReturnType<typeof v2.analysis>>>()
@@ -40,12 +45,21 @@ const view = computed(() => replay.value === undefined || !snapshot.value || !de
   ? snapshot.value
   : project(replayBase(snapshot.value.run, definition.value), journal.value.slice(0, replay.value)))
 const selected = computed(() => view.value?.spans.find(span => span.span_id === selectedId.value))
+const failedSpans = computed(() => {
+  const errors = view.value?.spans.filter(span => span.state === 'ERROR') ?? []
+  const nodeErrors = errors.filter(span => span.node_key !== null)
+  return (nodeErrors.length ? nodeErrors : errors)
+    .sort((a, b) => timestamp(a.end_time ?? a.start_time) - timestamp(b.end_time ?? b.start_time))
+})
+const limitedSpans = computed(() => view.value?.spans.filter(span => span.end_time && span.attributes.finish_reason === 'length') ?? [])
+const failedNodes = computed(() => new Set(failedSpans.value.map(span => span.node_key)))
 const graphNodes = computed(() => ownership.value
   ? (view.value?.spans ?? []).filter(span => !span.role_key || !collapsed.value.includes(span.role_key) || span.node_key === null)
     .map(span => ({ id: span.span_id, label: span.span_name, status: span.state, caption: span.node_key ?? span.operation_type }))
   : (definition.value?.nodes ?? []).map(node => ({
     id: node.node_key, label: node.name, caption: node.type,
     status: view.value?.nodes.find(item => item.node_key === node.node_key)?.state ?? 'PENDING',
+    warning: failedNodes.value.has(node.node_key),
   })))
 const graphEdges = computed(() => ownership.value
   ? (view.value?.spans ?? []).filter(span => span.parent_span_id).map(span => ({ source: span.parent_span_id!, target: span.span_id }))
@@ -62,16 +76,21 @@ const visibleJournal = computed(() => {
   const limit = replay.value ?? snapshot.value?.seq ?? 0
   return journal.value.filter(event => event.seq <= limit)
 })
+const errorJournal = computed(() => visibleJournal.value.filter(event =>
+  (event.kind === 'span.event' && event.payload.severity === 'ERROR') ||
+  (event.kind === 'span.finished' && event.payload.status === 'ERROR')))
+const journalRows = computed(() => onlyErrors.value ? errorJournal.value : visibleJournal.value)
 const spanEvents = computed(() => visibleJournal.value.flatMap(event =>
   event.kind === 'span.event' && event.payload.span_id === selectedId.value ? [event.payload] : []))
 const lastTime = computed(() => replay.value === undefined ? journal.value.at(-1)?.occurred_at : journal.value[replay.value - 1]?.occurred_at)
 const historyComplete = computed(() => journal.value.length === snapshot.value?.seq && journal.value.every((event, index) => event.seq === index + 1))
 const hasDetails = computed(() => !!(logicalId.value || selected.value))
+let detailTrigger: HTMLElement | undefined
 
 watch([inspector, hasDetails], ([dialog, available]) => {
   if (available && dialog && !dialog.open) {
-    if (matchMedia('(max-width: 600px)').matches) dialog.showModal()
-    else dialog.show()
+    dialog.show()
+    if (detailTrigger?.isConnected) dialog.querySelector<HTMLElement>('[data-close-inspector]')?.focus()
   }
   if (!available && dialog?.open) dialog.close()
 }, { flush: 'post' })
@@ -79,16 +98,30 @@ watch([inspector, hasDetails], ([dialog, available]) => {
 function closeDetails() {
   inspector.value?.close()
   selectedId.value = logicalId.value = ''
+  if (detailTrigger?.isConnected) detailTrigger.focus({ preventScroll: true })
+}
+
+function rememberTrigger() {
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active !== document.body && !inspector.value?.contains(active)) detailTrigger = active
 }
 
 function selectSpan(spanId: string) {
+  rememberTrigger()
   selectedId.value = spanId
   logicalId.value = view.value?.spans.find(span => span.span_id === spanId)?.node_key ?? ''
 }
 function selectNode(key: string) {
+  rememberTrigger()
   if (ownership.value) { selectSpan(key); return }
   logicalId.value = key
   selectedId.value = view.value?.nodes.find(node => node.node_key === key)?.span_ids.at(-1) ?? ''
+}
+async function revealErrors() {
+  tab.value = 'journal'
+  onlyErrors.value = true
+  await nextTick()
+  document.getElementById('trace-event-filter')?.focus()
 }
 function selectEvent(event: JournalEvent) {
   focusedSeq.value = event.seq
@@ -194,9 +227,9 @@ onBeforeUnmount(() => { controller?.abort(); stopReplay() })
 </script>
 
 <template>
-  <header class="page-heading"><h1>轨迹分析</h1><p>工作流拓扑、Span 归属、持久事件与执行时长。</p></header>
+  <header v-if="!view" class="page-heading"><h1>轨迹分析</h1><p>打开一次运行，查看执行分支、重试与持久事件。</p></header>
   <section v-if="!runId" class="card">
-    <form class="actions" @submit.prevent="openRun"><label>Run ID <input v-model.trim="id" required /></label><button>打开运行</button></form>
+    <form class="actions" @submit.prevent="openRun"><label>Run ID <input v-model.trim="id" name="run-id" autocomplete="off" spellcheck="false" required /></label><button>打开运行</button></form>
     <p><a href="#/run-center">从运行中心选择</a></p>
   </section>
   <template v-else-if="legacy">
@@ -205,23 +238,43 @@ onBeforeUnmount(() => { controller?.abort(); stopReplay() })
   </template>
   <LoadState v-else-if="runId" :loading="main.loading.value" :error="main.error.value" @retry="connect(runId!)">
     <template v-if="view">
-      <section class="card v2-run-summary">
-        <div class="section-heading"><h2>{{ view.run.workflow_name ?? '工作流运行' }}</h2>
+      <section class="card v2-run-summary trace-summary">
+        <div class="trace-identity"><div><h1>{{ view.run.workflow_name ?? '工作流运行' }}</h1><code>{{ view.run.run_id }}</code></div>
           <div class="actions"><span :class="['badge', view.run.status]">{{ view.run.status }}</span><span class="badge">{{ view.run.execution_state }}</span><span class="badge">{{ view.run.mode }}</span></div>
         </div>
-        <p><code>{{ view.run.run_id }}</code></p>
-        <div class="actions"><span>{{ connection }} · seq {{ view.seq }}</span><span>{{ view.spans.length }} Span · {{ view.event_count }} 事件</span>
-          <span>排队 {{ ms(view.run.queue_duration_ms) }} · 执行 {{ ms(view.run.execution_duration_ms) }} · 逻辑 {{ ms(view.run.logical_duration_ms) }}</span>
+        <div v-if="view.run.capture" class="trace-watermark trace-source">
+          <span>{{ runSourceLabel(view.run.source_type, view.run.capture.kind) }} · {{ view.run.capture.input_key }} · {{ view.run.capture.topic }} · v{{ view.run.version_no }} · {{ time(view.run.execution_started_at) }}</span>
+          <a v-if="view.run.capture.kind !== 'MEASURED'" :href="traceLink(view.run.capture.original_run_id)">打开原始实测轨迹</a>
+        </div>
+        <dl class="trace-metrics">
+          <div><dt>排队</dt><dd>{{ view.run.capture ? '未采集' : ms(view.run.queue_duration_ms) }}</dd></div>
+          <div><dt>执行</dt><dd>{{ ms(view.run.execution_duration_ms) }}</dd></div>
+          <div><dt>逻辑耗时</dt><dd>{{ ms(view.run.logical_duration_ms) }}</dd></div>
+          <div><dt>轨迹记录</dt><dd>{{ view.spans.length }} Span / {{ view.event_count }} 事件</dd></div>
+        </dl>
+        <div class="trace-watermark"><span>{{ replay === undefined ? connection : '回放中' }} · seq {{ view.seq }}</span><a href="#/run-center">返回运行中心</a></div>
+        <div v-if="failedSpans.length" class="trace-anomaly">
+          <span class="badge ERROR">{{ failedSpans.length }} {{ failedSpans[0].node_key ? '次失败尝试' : '个异常 Span' }}</span>
+          <span>{{ failedSpans[0].span_name }}</span>
+          <button type="button" class="link-button" @click="selectSpan(failedSpans[0].span_id)">定位首次失败</button>
+          <button type="button" class="link-button" @click="revealErrors">查看错误事件</button>
+        </div>
+        <div v-if="limitedSpans.length" class="trace-anomaly trace-warning">
+          <span class="badge WARN">输出达到上限</span>
+          <span>{{ limitedSpans.map(span => span.span_name).join('、') }}</span>
+          <button type="button" class="link-button" @click="selectSpan(limitedSpans[0].span_id)">定位模型调用</button>
         </div>
         <p v-if="view.run.error_summary" class="error">{{ view.run.error_summary }}</p>
         <p v-if="view.run.status !== 'RUNNING' && !view.projection_complete" class="notice error">轨迹不完整。可查看已保存的执行日志。</p>
         <p v-if="streamError" role="alert" class="error">{{ streamError }} <button class="secondary" @click="connect(runId!)">重新连接</button></p>
       </section>
-      <section class="card">
+      <section class="card trace-workbench" aria-label="轨迹工作区">
         <div class="actions v2-tabs" aria-label="轨迹视图">
           <button v-for="[value, label] in ([['graph','拓扑'],['waterfall','时间瀑布'],['journal','事件 / 回放'],['analysis','耗时分析']] as const)" :key="value"
             class="secondary" :aria-pressed="tab === value" @click="tab = value">{{ label }}</button>
         </div>
+        <div class="trace-body" :class="{ 'with-inspector': hasDetails }">
+        <div class="trace-visual">
         <div v-if="tab === 'graph'">
           <div class="actions v2-toolbar">
             <button class="secondary" :aria-pressed="!ownership" @click="ownership = false">依赖 DAG</button>
@@ -231,10 +284,10 @@ onBeforeUnmount(() => { controller?.abort(); stopReplay() })
           <div v-if="ownership" class="actions">
             <label v-for="role in definition?.roles" :key="role.role_key" class="check"><input v-model="collapsed" type="checkbox" :value="role.role_key" />折叠 {{ role.name }}</label>
           </div>
-          <p class="muted">橙色连线表示理论关键路径，红色边框和 ERROR 标签表示失败节点。</p>
-          <GraphView v-if="!table" :nodes="graphNodes" :edges="graphEdges" :selected="ownership ? selectedId : logicalId" :highlight="path" :highlight-links="!ownership" @select="selectNode" />
+          <div class="trace-legend"><span><i></i>实际依赖 / 归属</span><span><i class="is-critical"></i>理论关键路径</span><span><i class="is-error"></i>失败或有失败尝试</span></div>
+          <GraphView v-if="!table" :key="String(ownership)" :nodes="graphNodes" :edges="graphEdges" :selected="ownership ? selectedId : logicalId" :highlight="path" :highlight-links="!ownership" movable @select="selectNode" />
           <div v-else class="table-wrap v2-scroll"><table><thead><tr><th>节点</th><th>类型</th><th>状态</th></tr></thead>
-            <tbody><tr v-for="node in graphNodes" :key="node.id"><td><button class="link-button" @click="selectNode(node.id)">{{ node.label }}</button></td><td>{{ node.caption }}</td><td>{{ node.status }}</td></tr></tbody>
+            <tbody><tr v-for="node in graphNodes" :key="node.id"><td><button class="link-button" @click="selectNode(node.id)">{{ node.label }}</button></td><td>{{ node.caption }}</td><td><span :class="['badge', node.status]">{{ node.status }}</span> <small v-if="'warning' in node && node.warning" class="error">有失败尝试</small></td></tr></tbody>
           </table></div>
         </div>
         <Waterfall v-else-if="tab === 'waterfall'" :spans="view.spans" :selected="selectedId" :through="lastTime" @select="selectSpan" />
@@ -242,12 +295,14 @@ onBeforeUnmount(() => { controller?.abort(); stopReplay() })
           <LoadState :loading="history.loading.value" :error="history.error.value" :empty="!journal.length" @retry="loadHistory(runId!, snapshot!.seq)">
             <div class="actions v2-toolbar">
               <button class="secondary" :disabled="!historyComplete" @click="beginReplay">{{ playing ? '暂停' : '播放' }}</button>
-              <label>速度 <select v-model.number="speed"><option v-for="rate in [.5, 1, 2, 4]" :key="rate" :value="rate">{{ rate }}×</option></select></label>
-              <label>回放序号 <input type="range" :disabled="!historyComplete" :value="replay ?? journal.length" min="0" :max="journal.length" @input="jump(Number(($event.target as HTMLInputElement).value))" /></label>
+              <label>速度 <select v-model.number="speed" name="playback-speed"><option v-for="rate in [.5, 1, 2, 4]" :key="rate" :value="rate">{{ rate }}×</option></select></label>
+              <label>回放序号 <input type="range" name="journal-seq" :disabled="!historyComplete" :value="replay ?? journal.length" min="0" :max="journal.length" @input="jump(Number(($event.target as HTMLInputElement).value))" /></label>
               <button class="secondary" @click="live">返回最新</button>
+              <button id="trace-event-filter" type="button" class="secondary" :aria-pressed="onlyErrors" @click="onlyErrors = !onlyErrors">仅错误（{{ errorJournal.length }}）</button>
             </div>
-            <div class="table-wrap v2-scroll"><table><thead><tr><th>序号</th><th>类型</th><th>时间</th><th>数据</th></tr></thead><tbody>
-              <tr v-for="event in visibleJournal" :key="event.seq" :class="{ 'v2-selected': focusedSeq === event.seq }">
+            <p v-if="!journalRows.length" class="empty">当前回放位置没有符合条件的事件。</p>
+            <div v-else class="table-wrap v2-scroll" tabindex="0" aria-label="事件表，可滚动"><table><thead><tr><th>序号</th><th>类型</th><th>时间</th><th>数据</th></tr></thead><tbody>
+              <tr v-for="event in journalRows" :key="event.seq" :class="{ 'v2-selected': focusedSeq === event.seq }">
                 <td><button class="link-button" @click="selectEvent(event)">{{ event.seq }}</button></td><td>{{ event.kind }}</td><td>{{ time(event.occurred_at) }}</td><td><JsonDetails label="查看事件" :value="event.payload" /></td>
               </tr>
             </tbody></table></div>
@@ -270,22 +325,29 @@ onBeforeUnmount(() => { controller?.abort(); stopReplay() })
             </div>
           </LoadState>
         </div>
-      </section>
-      <dialog ref="inspector" class="v2-inspector" aria-label="节点和 Span 详情"
+      </div>
+      <dialog ref="inspector" class="v2-inspector trace-inspector" aria-label="节点和 Span 详情"
         @cancel.prevent="closeDetails" @keydown.esc.stop.prevent="closeDetails">
-        <div class="section-heading"><h2>{{ logicalId || selected?.span_name }}</h2><button type="button" class="secondary" autofocus @click="closeDetails">关闭详情</button></div>
+        <div class="section-heading"><h2>{{ logicalId || selected?.span_name }}</h2><button type="button" class="secondary" data-close-inspector @click="closeDetails">关闭详情</button></div>
         <p v-if="!selected">该节点在当前水位暂时没有 Span。</p>
         <div v-if="attempts.length" class="actions"><button v-for="attempt in attempts" :key="attempt.span_id" class="secondary" :aria-pressed="attempt.span_id === selectedId" @click="selectSpan(attempt.span_id)">尝试 {{ attempt.attempt_no }} · {{ attempt.state }}</button></div>
         <template v-if="selected">
-          <p>{{ selected.span_name }} · {{ selected.state }} · {{ selected.operation_type }}</p>
-          <dl><dt>Span ID</dt><dd>{{ selected.span_id }}</dd><dt>开始 / 结束</dt><dd>{{ time(selected.start_time) }} / {{ time(selected.end_time) }}</dd>
-            <dt>Token</dt><dd>{{ selected.input_tokens ?? '—' }} / {{ selected.output_tokens ?? '—' }}</dd><dt>错误</dt><dd>{{ selected.error_message ?? '—' }}</dd></dl>
+          <p class="trace-span-kind"><span :class="['badge', selected.state]">{{ selected.state }}</span> {{ selected.span_name }} / {{ selected.operation_type }}</p>
+          <p v-if="selected.error_message" class="trace-anomaly">{{ selected.error_message }}</p>
+          <dl><dt>Span ID</dt><dd><a :href="traceLink(view.run.run_id, selected.span_id)" :aria-label="'Span 永久链接 ' + selected.span_id"><code translate="no">{{ selected.span_id }}</code></a></dd><dt>开始 / 结束</dt><dd>{{ time(selected.start_time) }} / {{ time(selected.end_time) }}</dd>
+            <dt>耗时</dt><dd>{{ ms(selected.end_time ? timestamp(selected.end_time) - timestamp(selected.start_time) : null) }}</dd>
+            <dt>Token 入 / 出</dt><dd>{{ selected.input_tokens ?? '—' }} / {{ selected.output_tokens ?? '—' }}</dd>
+            <template v-if="selected.model_name"><dt>模型</dt><dd>{{ selected.model_name }}</dd></template>
+            <template v-if="selected.attributes.finish_reason"><dt>结束原因</dt><dd>{{ selected.attributes.finish_reason }}<template v-if="selected.attributes.finish_reason === 'length'"> · 输出达到上限</template></dd></template>
+          </dl>
+          <h3>关联事件</h3><p v-if="!spanEvents.length" class="muted">当前水位暂无事件。</p>
+          <ul class="trace-events"><li v-for="event in spanEvents" :key="event.event_id" :class="{ 'v2-selected': event.event_id === eventId }"><span :class="['badge', event.severity]">{{ event.severity }}</span> <strong>{{ event.event_name }}</strong><p v-if="event.message">{{ event.message }}</p></li></ul>
           <JsonDetails label="Span 全字段" :value="selected" />
           <JsonDetails label="依赖与重试链接" :value="view.links.filter(edge => edge.source_span_id === selectedId || edge.target_span_id === selectedId)" />
-          <h3>关联事件</h3><p v-if="!spanEvents.length">当前水位暂无事件。</p>
-          <ul><li v-for="event in spanEvents" :key="event.event_id" :class="{ 'v2-selected': event.event_id === eventId }">{{ event.severity }} · {{ event.event_name }} · {{ event.message ?? '—' }}</li></ul>
         </template>
       </dialog>
+      </div>
+      </section>
     </template>
   </LoadState>
 </template>

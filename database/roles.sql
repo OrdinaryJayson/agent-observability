@@ -23,6 +23,10 @@ GRANT INSERT ON agents,tasks,runs,spans,span_events,workflows,workflow_versions,
 GRANT UPDATE ON agents,tasks,runs,workflows,run_executions,dataset_manifests,
   experiment_runs,experiment_trials TO observability_app;
 GRANT USAGE ON SEQUENCE spans_span_pk_seq,run_summaries_summary_seq_seq,audit_log_audit_id_seq TO observability_app;
+GRANT SELECT, INSERT ON impact_rule_versions,impact_cases,impact_batches,
+  impact_batch_items,impact_results TO observability_app;
+GRANT SELECT, INSERT ON regression_batches,regression_pairs,regression_node_facts TO observability_app;
+GRANT DELETE ON regression_node_facts TO observability_app;
 REVOKE ALL ON FUNCTION v2_legacy_summary(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION v2_legacy_summary(uuid) TO observability_app;
 

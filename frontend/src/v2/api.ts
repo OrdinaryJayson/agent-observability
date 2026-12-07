@@ -1,7 +1,7 @@
 import type { Envelope } from '../types'
 import type {
   AcceptedRunV2, AggregateStatus, Analysis, Capabilities, Catalog, Comparison, CursorPage, Dataset,
-  Definition, Experiment, ExperimentStart, JournalPage, JsonObject, OverviewV2, RunStart, RunView,
+  Definition, Experiment, ExperimentStart, JournalPage, JsonObject, ModelCapture, OverviewV2, RunStart, RunView,
   Sample, SearchHit, Snapshot, Trial, Validation, Version, Workflow,
 } from './types'
 
@@ -69,6 +69,14 @@ const idempotencyHeader = (key: string) => ({ 'Idempotency-Key': key })
 
 export const v2 = {
   capabilities: (signal?: AbortSignal) => data<Capabilities>('/capabilities', signal),
+  async latestCapture(signal?: AbortSignal) {
+    try {
+      return await data<ModelCapture | null>('/model-captures/latest', signal)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null
+      throw error
+    }
+  },
   overview: (filters: Filters, signal?: AbortSignal) => data<OverviewV2>('/overview', signal, filters),
   workflows: (cursor?: string, signal?: AbortSignal) => page<Workflow>('/workflows', {}, cursor, signal),
   workflow: (id: string, signal?: AbortSignal) => data<Workflow>(workflow(id), signal),

@@ -53,95 +53,95 @@ def save_key(conn, scope, key, hashed, resource_id, response, status=202):
 
 
 def start(task_id, body: RunStart, key):
+    with get_engine().begin() as conn:
+        return start_in_transaction(conn, task_id, body, key)
+
+
+def start_in_transaction(conn, task_id, body: RunStart, key):
     values = body.model_dump(mode="json")
     scope = f"v2:tasks:{task_id}:runs"
-    with get_engine().begin() as conn:
-        hashed, existing = idempotency(conn, scope, key, values)
-        if existing is not None:
-            return existing
-        resources.get_resource(conn, "tasks", task_id)
-        version = one(
-            conn,
-            """SELECT v.*,w.archived_at FROM workflow_versions v
-          JOIN workflows w USING(workflow_id) WHERE version_id=:id FOR SHARE OF w""",
-            id=body.version_id,
-        )
-        if version["archived_at"] is not None:
-            raise AppError(409, "CONFLICT", "Workflow is archived")
-        report = v2_engine.validate_workflow(version["definition"])
-        if not report["valid"]:
-            raise AppError(422, "WORKFLOW_INVALID", "Workflow is invalid", report)
-        roles = {role["role_key"] for role in version["definition"]["roles"]}
-        if (body.unbound and body.agent_bindings) or (
-            not body.unbound and set(body.agent_bindings) != roles
+    hashed, existing = idempotency(conn, scope, key, values)
+    if existing is not None:
+        return existing
+    resources.get_resource(conn, "tasks", task_id)
+    version = one(
+        conn,
+        """SELECT v.*,w.archived_at FROM workflow_versions v
+      JOIN workflows w USING(workflow_id) WHERE version_id=:id FOR SHARE OF w""",
+        id=body.version_id,
+    )
+    if version["archived_at"] is not None:
+        raise AppError(409, "CONFLICT", "Workflow is archived")
+    report = v2_engine.validate_workflow(version["definition"])
+    if not report["valid"]:
+        raise AppError(422, "WORKFLOW_INVALID", "Workflow is invalid", report)
+    roles = {role["role_key"] for role in version["definition"]["roles"]}
+    if (body.unbound and body.agent_bindings) or (
+        not body.unbound and set(body.agent_bindings) != roles
+    ):
+        raise AppError(422, "VALIDATION_ERROR", "Bindings must match workflow roles")
+    resources.validate_agents(conn, list(set(body.agent_bindings.values())))
+    if body.mode == "VIRTUAL":
+        name = make_url(database_url()).database or ""
+        if (
+            os.getenv("TESTDATA_ENABLED", "false").lower() != "true"
+            or not name.endswith(("_test", "_lab"))
+            or body.dataset_id is None
         ):
             raise AppError(
-                422, "VALIDATION_ERROR", "Bindings must match workflow roles"
+                409,
+                "FEATURE_NOT_AVAILABLE",
+                "Virtual execution requires an isolated data service",
             )
-        resources.validate_agents(conn, list(set(body.agent_bindings.values())))
-        if body.mode == "VIRTUAL":
-            name = make_url(database_url()).database or ""
-            if (
-                os.getenv("TESTDATA_ENABLED", "false").lower() != "true"
-                or not name.endswith(("_test", "_lab"))
-                or body.dataset_id is None
-            ):
-                raise AppError(
-                    409,
-                    "FEATURE_NOT_AVAILABLE",
-                    "Virtual execution requires an isolated data service",
-                )
-        if body.dataset_id:
-            one(
-                conn,
-                "SELECT dataset_id FROM dataset_manifests WHERE dataset_id=:id",
-                id=body.dataset_id,
-            )
-        if body.retry_of_run_id:
-            previous = one(
-                conn,
-                "SELECT r.task_id,r.status,e.version_id FROM runs r JOIN run_executions e USING(run_id) WHERE run_id=:id",
-                id=body.retry_of_run_id,
-            )
-            if (
-                previous["task_id"] != task_id
-                or previous["version_id"] != body.version_id
-                or previous["status"] == "RUNNING"
-            ):
-                raise AppError(
-                    422,
-                    "VALIDATION_ERROR",
-                    "Retry must reference a terminal run of this task and version",
-                )
-        run = execution.create_run(conn, task_id)
-        conn.execute(
-            text("""INSERT INTO run_executions(run_id,version_id,config,agent_bindings,priority,deadline_at,retry_of_run_id)
-          VALUES(:id,:version,CAST(:config AS jsonb),CAST(:bindings AS jsonb),:priority,clock_timestamp()+interval '600 seconds',:retry)"""),
-            {
-                "id": run["run_id"],
-                "version": body.version_id,
-                "config": encode(values),
-                "bindings": encode(values["agent_bindings"]),
-                "priority": body.priority,
-                "retry": body.retry_of_run_id,
-            },
+    if body.dataset_id:
+        one(
+            conn,
+            "SELECT dataset_id FROM dataset_manifests WHERE dataset_id=:id",
+            id=body.dataset_id,
         )
-        system_event(
-            conn, run["run_id"], "run.queued", {"execution_state": "QUEUED"}, 0
+    if body.retry_of_run_id:
+        previous = one(
+            conn,
+            "SELECT r.task_id,r.status,e.version_id FROM runs r JOIN run_executions e USING(run_id) WHERE run_id=:id",
+            id=body.retry_of_run_id,
         )
-        response = {
-            "data": {
-                "run_id": str(run["run_id"]),
-                "trace_id": run["trace_id"],
-                "execution_state": "QUEUED",
-                "status": "RUNNING",
-                "version_id": str(body.version_id),
-            },
-            "message": "accepted",
-        }
-        save_key(conn, scope, key, hashed, run["run_id"], response)
-        audit(conn, "run.queued", "run", run["run_id"])
-        return response
+        if (
+            previous["task_id"] != task_id
+            or previous["version_id"] != body.version_id
+            or previous["status"] == "RUNNING"
+        ):
+            raise AppError(
+                422,
+                "VALIDATION_ERROR",
+                "Retry must reference a terminal run of this task and version",
+            )
+    run = execution.create_run(conn, task_id)
+    conn.execute(
+        text("""INSERT INTO run_executions(run_id,version_id,config,agent_bindings,priority,deadline_at,retry_of_run_id)
+      VALUES(:id,:version,CAST(:config AS jsonb),CAST(:bindings AS jsonb),:priority,clock_timestamp()+interval '600 seconds',:retry)"""),
+        {
+            "id": run["run_id"],
+            "version": body.version_id,
+            "config": encode(values),
+            "bindings": encode(values["agent_bindings"]),
+            "priority": body.priority,
+            "retry": body.retry_of_run_id,
+        },
+    )
+    system_event(conn, run["run_id"], "run.queued", {"execution_state": "QUEUED"}, 0)
+    response = {
+        "data": {
+            "run_id": str(run["run_id"]),
+            "trace_id": run["trace_id"],
+            "execution_state": "QUEUED",
+            "status": "RUNNING",
+            "version_id": str(body.version_id),
+        },
+        "message": "accepted",
+    }
+    save_key(conn, scope, key, hashed, run["run_id"], response)
+    audit(conn, "run.queued", "run", run["run_id"])
+    return response
 
 
 def claim(worker_id):

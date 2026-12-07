@@ -50,7 +50,10 @@ def test_terminal_commit_with_application_privileges(running, db, monkeypatch):
         database_url(),
         pool_size=1,
         max_overflow=0,
-        connect_args={"options": "-c role=observability_app -c timezone=UTC"},
+        connect_args={
+            "options": "-c role=observability_app -c timezone=UTC",
+            "connect_timeout": 5,
+        },
     )
     monkeypatch.setattr(v2_journal, "get_engine", lambda: limited)
     try:

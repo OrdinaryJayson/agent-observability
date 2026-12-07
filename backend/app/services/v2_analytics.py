@@ -4,6 +4,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.database import get_engine, read_snapshot
 from app.core.errors import AppError
 from app.repositories.v2 import audit, one, rows
+from app.services import model_capture
 
 AGGREGATE_SQL = """SELECT (s.run_started_at AT TIME ZONE 'UTC')::date AS day,s.execution_mode,e.version_id,
  count(*) FILTER(WHERE final_status='SUCCESS') AS success_runs,
@@ -54,8 +55,9 @@ def refresh():
 
 
 def window(query, column="r.started_at"):
-    conditions = ["coalesce(e.config->>'mode','LEGACY')=:mode"]
-    parameters = {"mode": query.mode}
+    conditions, parameters = model_capture.filters(query)
+    conditions.append("coalesce(e.config->>'mode','LEGACY')=:mode")
+    parameters["mode"] = query.mode
     for key, operator in (("from_time", ">="), ("to_time", "<")):
         value = getattr(query, key)
         if value is not None:
@@ -103,7 +105,11 @@ def overview(conn, query):
 
 def series(conn, query):
     condition, parameters = window(query)
-    day = "(r.started_at AT TIME ZONE 'UTC')::date"
+    bucket = (
+        "date_trunc('minute',r.started_at,'UTC')"
+        if query.granularity == "MINUTE"
+        else "(r.started_at AT TIME ZONE 'UTC')::date"
+    )
     metrics = (
         "count(*) AS total_runs, count(*) FILTER (WHERE r.status='SUCCESS') AS success_runs, "
         "count(*) FILTER (WHERE r.status='FAILED') AS failed_runs"
@@ -112,7 +118,7 @@ def series(conn, query):
     )
     return rows(
         conn,
-        f"""SELECT {day} AS date, {metrics}
+        f"""SELECT {bucket} AS date, {metrics}
         FROM runs r LEFT JOIN run_executions e USING(run_id)
         JOIN v_run_facts f ON f.run_id=r.run_id
         WHERE {condition} GROUP BY 1 ORDER BY 1""",

@@ -28,7 +28,7 @@ export function flattenTree(spans: Span[]): TreeRow[] {
   return rows
 }
 
-function timestamp(value: string) {
+export function timestamp(value: string) {
   const fraction = value.match(/\.(\d+)/)?.[1] ?? ''
   return Date.parse(value) + Number(`0.${fraction.slice(3)}`)
 }

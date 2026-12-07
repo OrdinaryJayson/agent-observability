@@ -55,7 +55,37 @@ export interface Validation {
   valid: boolean
   errors: { code: string; node_key: string | null; edge_index: number | null; path: string; message: string }[]
 }
+export type CaptureKind = 'MEASURED' | 'RESAMPLED'
+export type RunCaptureKind = CaptureKind | 'FAULT_INJECTED'
+
+export interface ModelCapture {
+  capture_id: string
+  batch_id: string
+  model: string
+  captured_from: string
+  captured_until: string
+  multiplier: number
+  measured_runs: number
+  resampled_runs: number
+  span_count: number
+}
+
+export interface CaptureScope {
+  receipt: ModelCapture
+  kind?: CaptureKind
+}
+
+export interface RunCapture {
+  id: string
+  kind: RunCaptureKind
+  original_run_id: string
+  copy_index: number
+  input_key: string
+  topic: string
+}
+
 export interface RunView extends Run {
+  capture?: RunCapture
   version_id: string | null
   workflow_name: string | null
   version_no: number | null
@@ -210,6 +240,7 @@ export interface Sample {
   plan: JsonObject | null; correctness: { passed: boolean; checks: JsonObject; result_hash: string | null }
 }
 export interface SearchHit {
+  source_type?: Run['source_type']; capture_kind?: RunCaptureKind | null
   run_id: string; trace_id: string; span_id: string; agent_id: string | null; task_id: string
   mode?: ClockMode; event_id?: string; event_name?: string; severity?: string; message?: string | null;
   occurred_at?: string; start_time?: string; span_name?: string; operation_type?: string; status?: string;
