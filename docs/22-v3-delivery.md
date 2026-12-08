@@ -48,7 +48,9 @@ node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5177 --strictPort
 backend/.venv/Scripts/python.exe scripts/v3/prepare_demo.py --api-url http://127.0.0.1:8103
 ```
 
-若计划现场提交定向重跑，在空演示库准备时加 `--before-rerun`。该选项不删除既有修正批次。更换演示库会改变运行 ID；第一段演示直接从工作台点 **S01 的误录运行轨迹**，无需记 ID。[PPT 初稿](../reports/v3/v3-defense-first-draft.pptx)主体 5 页，带计时与切换提示；两张备用页含实际运行截图。[答辩时序](21-v3-product-expansion.md)以约 10 分钟计。
+若计划现场提交定向重跑，在空演示库准备时加 `--before-rerun`。该选项不删除既有修正批次。更换演示库会改变运行 ID；第一段演示直接从工作台点 **S01 的误录运行轨迹**，无需记 ID。
+
+[答辩时序](21-v3-product-expansion.md)记录 v3 阶段约 10 分钟的安排。当前汇报使用[最终答辩 PPT](../reports/regression/Agent执行轨迹观测与回归诊断.pptx)。
 
 ## 验收证据
 

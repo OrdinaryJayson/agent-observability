@@ -7,6 +7,6 @@
 | [主讲页预览](regression/preview/main-pages.png) · [附录预览](regression/preview/appendices.png) | 快速浏览 14 页版式。 |
 | [离线采集记录及口径](regression/data/README.md) | 恢复两段现场演示所需的模型实测和故障注入案例。 |
 | [读一致性](regression/read-snapshot.json) · [查询收益与写入代价](regression/benchmark.json) · [SQL 执行计划](regression/query-plan.json) | PostgreSQL 实验记录，与 [实验方法](../docs/23-agent-regression.md) 对照。 |
-| [界面改进](ui-quality/) · [标准数据集](dataset-loader/) · [扩展场景](v3/) · [v2 验收](v2/) | 界面对照截图、实验导出及阶段验收。其他 PPT 为历次迭代稿。 |
+| [界面改进](ui-quality/) · [标准数据集](dataset-loader/) · [扩展场景](v3/) · [v2 验收](v2/) | 界面对照截图、实验导出及阶段验收。 |
 
 从 [部署和启动指南](../docs/26-deployment.md#3-恢复课堂数据) 恢复答辩数据。在第 3 页打开失败运行列表后，选择「提炼材料 B 调用超时」的 Q24。第 6 页打开回归诊断后，进入最新的实测批次，选中 `review` 并定位 Q18。运行和批次在新库导入时分配本机 ID。没有启动服务时，使用 PPT 内置的备用截图 A、B。
