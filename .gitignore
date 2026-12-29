@@ -21,3 +21,15 @@ backend/var/
 
 # Temporary files created while editing Office deliverables
 ~$*
+
+# Local development notes and generated artifacts
+/AGENTS.md
+/docs/deliveries/
+/docs/*member-prompts.md
+/reports/*
+!/reports/regression/
+/reports/regression/*
+!/reports/regression/benchmark.json
+!/reports/regression/data/
+/reports/regression/data/*
+!/reports/regression/data/qwen-measured-20261206.ndjson

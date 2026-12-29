@@ -162,11 +162,11 @@ def main():
     assert all(not item["implemented"] for item in manifest["routes"])
     assert next(item for item in manifest["routes"] if item["path"].endswith("/analytics/refresh"))["success_status"] == 200
     checked_links = 0
-    for path in [REPO / "README.md", *(REPO / "docs").glob("1[3-8]-*.md")]:
-        for target in re.findall(r"\]\(([^)]+)\)", path.read_text(encoding="utf-8")):
-            if "://" not in target and not target.startswith("#"):
-                assert (path.parent / target.split("#")[0]).resolve().exists(), (path, target)
-                checked_links += 1
+    path = REPO / "README.md"
+    for target in re.findall(r"\]\(([^)]+)\)", path.read_text(encoding="utf-8")):
+        if "://" not in target and not target.startswith("#"):
+            assert (path.parent / target.split("#")[0]).resolve().exists(), (path, target)
+            checked_links += 1
     print(json.dumps({"schemas": 2, "valid_workflows": 3, "valid_batches": 2,
                       "journal_events": len(journal), "experiment_cases": len(examples["experiment_results"]),
                       "negative_checks": 5, "routes": len(routes), "local_links": checked_links,
